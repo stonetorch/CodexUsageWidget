@@ -48,8 +48,27 @@ function sendJson(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-async function serveDashboard(request, response, dashboard) {
+async function serveDashboard(request, response, dashboard, store) {
   const url = new URL(request.url, "http://127.0.0.1");
+  if (url.pathname === "/api/settings" && ["GET", "POST"].includes(request.method)) {
+    if (request.method === "POST") {
+      if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        sendJson(response, 415, { error: "expected-json" });
+        return true;
+      }
+      let settings;
+      try { settings = await readJson(request); }
+      catch { sendJson(response, 400, { error: "invalid-json" }); return true; }
+      if (!["standard", "experimental"].includes(settings?.quotaAlgorithm) || Object.keys(settings).length !== 1) {
+        sendJson(response, 400, { error: "invalid-quota-algorithm" });
+        return true;
+      }
+      store.updateSettings({ quotaAlgorithm: settings.quotaAlgorithm });
+    }
+    dashboard.onView();
+    sendJson(response, 200, { quotaAlgorithm: store.quotaAlgorithm });
+    return true;
+  }
   if (request.method === "POST" && url.pathname === "/desktop" && request.headers["x-cuo-launcher"] === "1") {
     const activated = await dashboard.activateDesktop(request.headers["x-cuo-attach"] === "1");
     response.writeHead(activated ? 204 : 409).end();
@@ -65,6 +84,15 @@ async function serveDashboard(request, response, dashboard) {
     return true;
   }
   if (request.method !== "GET") return false;
+  if (url.pathname === "/api/quota/calibration") {
+    dashboard.onView();
+    sendJson(response, 200, {
+      quotaAlgorithm: store.quotaAlgorithm,
+      standard: dashboard.analysis.snapshot(false).calibration,
+      experimental: dashboard.analysis.snapshot(true).calibration,
+    });
+    return true;
+  }
   if (url.pathname === "/" || url.pathname === "/dashboard.js") {
     dashboard.onView();
     const html = url.pathname === "/";
@@ -89,7 +117,10 @@ async function serveDashboard(request, response, dashboard) {
   if (url.pathname === "/api/session" && url.searchParams.has("id")) {
     dashboard.onView();
     void dashboard.refreshLimits?.();
-    const session = dashboard.analysis.session(url.searchParams.get("id"), { recover: url.searchParams.get("recover") === "1" });
+    const session = dashboard.analysis.session(url.searchParams.get("id"), {
+      recover: url.searchParams.get("recover") === "1",
+      compareQuota: url.searchParams.get("compareQuota") === "1",
+    });
     if (session && url.searchParams.get("preview") === "1") {
       const [titles, preview] = await Promise.all([
         dashboard.analysis.sessionTitles(), dashboard.analysis.sessionPreview(session.sessionId),
@@ -124,7 +155,7 @@ export function startHookServer({ port, store, dashboard, logger = console }) {
       return;
     }
     if (dashboard) {
-      try { if (await serveDashboard(request, response, dashboard)) return; }
+      try { if (await serveDashboard(request, response, dashboard, store)) return; }
       catch (error) {
         logger.warn?.(`Dashboard request failed: ${error.message}`);
         if (!response.headersSent) sendJson(response, 500, { error: "dashboard-request-failed" });

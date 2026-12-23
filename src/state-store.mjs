@@ -4,6 +4,7 @@ import { statePath } from "./config.mjs";
 import { forkHistorySource } from "./usage-lineage.mjs";
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  quotaAlgorithm: "standard",
   sidebar: false,
   turnBadges: false,
   budgets: { primary: 1, secondary: 5 },
@@ -25,6 +26,7 @@ function transcriptTurn(turnId, metrics, lastAssistantMessage = null) {
     usage: metrics.turnUsage,
     rateLimitDelta: metrics.rateLimitDelta,
     quotaObservations: metrics.quotaObservations || [],
+    ...(metrics.quotaSnapshot ? { quotaSnapshot: metrics.quotaSnapshot } : {}),
     lastAssistantMessage,
   };
 }
@@ -56,6 +58,10 @@ export class StateStore extends EventTarget {
     return { ...structuredClone(this.state), activeTurns: Object.fromEntries(this.activeTurns) };
   }
 
+  get quotaAlgorithm() {
+    return this.state.settings.quotaAlgorithm;
+  }
+
   setActiveTurn(sessionId, turn) {
     const previous = this.activeTurns.get(sessionId);
     if (JSON.stringify(previous) === JSON.stringify(turn)) return;
@@ -76,8 +82,10 @@ export class StateStore extends EventTarget {
     const positive = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 0.01 && Number(value) <= 1000
       ? Number(value) : fallback;
     this.state.settings = {
-      sidebar: input.sidebar === true,
-      turnBadges: input.turnBadges === true,
+      quotaAlgorithm: ["standard", "experimental"].includes(input.quotaAlgorithm)
+        ? input.quotaAlgorithm : settings.quotaAlgorithm,
+      sidebar: input.sidebar === undefined ? settings.sidebar : input.sidebar === true,
+      turnBadges: input.turnBadges === undefined ? settings.turnBadges : input.turnBadges === true,
       calibrationResetAt: settings.calibrationResetAt || null,
       budgets: {
         primary: positive(budgets.primary, settings.budgets?.primary ?? DEFAULT_SETTINGS.budgets.primary),
@@ -189,6 +197,7 @@ export class StateStore extends EventTarget {
         settings: {
           ...structuredClone(DEFAULT_SETTINGS),
           ...saved.settings,
+          quotaAlgorithm: saved.settings?.quotaAlgorithm === "experimental" ? "experimental" : "standard",
           budgets: { ...DEFAULT_SETTINGS.budgets, ...saved.settings?.budgets },
         },
       };

@@ -143,6 +143,7 @@ export function recoverRecentTranscripts({
         if (previous?.accountingVersion === 2
           && JSON.stringify(previous.usage) === JSON.stringify(metrics.turnUsage)
           && JSON.stringify(previous.quotaObservations) === JSON.stringify(metrics.quotaObservations)
+          && JSON.stringify(previous.quotaSnapshot) === JSON.stringify(metrics.quotaSnapshot)
           && previous.completedAt === metrics.completedAt
           && previous.usageSource === metrics.usageSource
           && previous.startedAt === metrics.startedAt

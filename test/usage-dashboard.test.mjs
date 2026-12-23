@@ -97,6 +97,13 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.equal(session.usageSummary.totalTokens, 110);
     assert.equal(session.turns[0].turnId, turnId);
     assert.equal(Object.hasOwn(session, "preview"), false);
+    assert.equal(Object.hasOwn(session, "quotaComparison"), false);
+    const compared = await (await fetch(base + "/api/session?compareQuota=1&id=" + sessionId)).json();
+    assert.deepEqual(compared.quotaEstimate, session.quotaEstimate);
+    assert.equal(compared.quotaComparison.standard.latest.primary.reason, "insufficient-evidence");
+    assert.equal(compared.quotaComparison.standard.evidence.primary.samples, 0);
+    assert.equal(compared.quotaComparison.experimental.evidence.primary.mixedSamples, 0);
+    assert.equal(compared.quotaComparison.experimental.evidence.secondary.percentPerCostUnit, null);
     const previewUrl = base + "/api/session?preview=1&id=" + sessionId;
     const identity = await (await fetch(previewUrl)).json();
     assert.equal(identity.title, "排查本地用量");
@@ -183,12 +190,35 @@ test("dashboard renders live and historical quota before token details", async (
     ["/api/session?id=" + olderId + "&preview=1&recover=1"]: { sessionId: olderId },
     "/api/limits": { limits: { secondary: { usedPercent: 23 } }, quotaWindows: session.quotaWindows },
   };
+  const standard = { model: "gpt-6-sol", running: true, latest: activeTurn.quotaEstimate,
+    cumulative: session.quotaEstimate, evidence: { primary: { samples: 0 }, secondary: { samples: 2 } } };
+  const pooled = { samples: 3, mixedSamples: 2, percentPerCostUnit: 4,
+    channelWeights: { input: 1, cached: 0.9, output: 1.1 } };
+  const experimental = { ...standard, latest: { secondary: { percent: 1.5, source: "pooled" } },
+    evidence: { primary: { samples: 0, mixedSamples: 0 }, secondary: pooled } };
+  const calibration = { quotaAlgorithm: "standard", standard: standard.evidence, experimental: experimental.evidence };
+  responses["/api/quota/calibration"] = calibration;
+  responses["/api/session?id=" + sessionId + "&preview=1&compareQuota=1"] = {
+    ...session, quotaComparison: { standard, experimental },
+  };
   let refresh;
+  let rejectSave = true;
+  const writes = [];
   runInNewContext(dashboardScript, {
     document: { getElementById: get, createElement: node, querySelector: node },
     URL, URLSearchParams, location: { search: "", href: "http://127.0.0.1/" },
     history: { replaceState() {} },
-    fetch: async (url) => ({ ok: true, json: async () => responses[url] }),
+    fetch: async (url, options) => {
+      if (url !== "/api/settings") return { ok: true, json: async () => responses[url] };
+      if (options?.method === "POST") {
+        writes.push([options.headers["content-type"], JSON.parse(options.body)]);
+        if (rejectSave) return { ok: false, status: 500 };
+        calibration.quotaAlgorithm = JSON.parse(options.body).quotaAlgorithm;
+        session.activeTurn = { ...activeTurn, quotaEstimate: experimental.latest };
+        responses["/api/session?id=" + sessionId + "&preview=1&compareQuota=1"].activeTurn = session.activeTurn;
+      }
+      return { ok: true, json: async () => ({ quotaAlgorithm: calibration.quotaAlgorithm }) };
+    },
     setInterval: (callback) => { refresh = callback; },
   });
   await new Promise(setImmediate);
@@ -204,6 +234,43 @@ test("dashboard renders live and historical quota before token details", async (
   assert.equal(get("conversation-preview").children.length, 1);
   assert.equal(get("conversation-preview").children[0].children[1].textContent, "用户：<img src=x>");
   assert.match(get("conversation-preview").children[0].children[2].textContent, /等待回答/);
+
+  get("guide-tab").onclick();
+  await new Promise(setImmediate);
+  assert.equal(get("usage-page").hidden, true);
+  assert.equal(get("quota-guide").hidden, false);
+  const comparison = get("comparison-rows").children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.deepEqual(comparison.map((row) => row.slice(0, 2)), [["标准", "5h"], ["标准", "1w"], ["实验", "5h"], ["实验", "1w"]]);
+  assert.equal(comparison[1][3], "至少 1.00%");
+  assert.equal(comparison[3][3], "约 1.50%");
+  assert.match(comparison[3][4], /2 个混合模型样本/);
+  assert.match(comparison[3][5], /汇总 4 百分点/);
+  const algorithm = get("quota-algorithm");
+  const save = get("save-algorithm");
+  assert.equal(algorithm.value, "standard");
+  assert.equal(save.disabled, true);
+  algorithm.value = "experimental";
+  algorithm.onchange();
+  assert.equal(save.disabled, false);
+  save.onclick();
+  assert.equal(algorithm.disabled, true);
+  await new Promise(setImmediate);
+  assert.match(get("algorithm-status").textContent, /保存失败/);
+  assert.equal(save.disabled, false);
+  assert.match(get("calibration-evidence").textContent, /当前全局展示使用标准算法/);
+  rejectSave = false;
+  save.onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(writes, [
+    ["application/json", { quotaAlgorithm: "experimental" }],
+    ["application/json", { quotaAlgorithm: "experimental" }],
+  ]);
+  assert.match(get("algorithm-status").textContent, /已保存/);
+  assert.match(get("calibration-evidence").textContent, /当前全局展示使用实验算法/);
+  get("usage-tab").onclick();
+  await new Promise(setImmediate);
+  assert.equal(get("quota-guide").hidden, true);
+  assert.equal(get("latest-week").textContent, "约 1.50%");
 
   session.activeTurn = null;
   delete session.quotaWindows;

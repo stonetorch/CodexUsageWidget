@@ -72,6 +72,13 @@ test("idle spending is excluded and zero increments within a turn retain their t
   assert.equal(result.quotaObservations[0].after.primary.usedPercent, 16);
 });
 
+test("a single Codex snapshot keeps the original token timestamp for account calibration", () => {
+  const result = parse([context(), token("2026-09-28T10:00:01Z", 100, 10)]);
+  assert.equal(result.quotaObservations.length, 0);
+  assert.equal(result.quotaSnapshot.at, "2026-09-28T10:00:01.000Z");
+  assert.equal(result.quotaSnapshot.limits.primary.usedPercent, 10);
+});
+
 test("premium bucket cannot overwrite codex snapshots and completed turns stop at task_complete", () => {
   const result = parse([context(), token('2026-09-28T10:00:01Z', 100, 10),
     token('2026-09-28T10:00:02Z', 100, 90, 'premium'),

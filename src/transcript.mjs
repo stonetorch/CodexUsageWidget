@@ -319,6 +319,8 @@ function parseTranscriptEntries(entries, turnId, metadata, indexed, allowUnmeasu
     // Retained for consumers of the old field; calibration uses interval evidence.
     rateLimitDelta: { primary: null, secondary: null },
     quotaObservations,
+    ...(previousSnapshot?.at && !quotaObservations.length && !counterReset
+      ? { quotaSnapshot: { at: previousSnapshot.at, limits: previousSnapshot.limits } } : {}),
     rateLimits: finalLimits,
     lastAssistantMessage,
     lastUserMessage,

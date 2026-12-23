@@ -7,6 +7,10 @@ import { StateStore } from "../src/state-store.mjs";
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cuo-state-test-"));
 const file = path.join(directory, "state.json");
 try {
+  for (const settings of [{}, { quotaAlgorithm: "invalid" }]) {
+    fs.writeFileSync(file, JSON.stringify({ version: 5, settings }));
+    assert.equal(new StateStore(file).quotaAlgorithm, "standard");
+  }
   const store = new StateStore(file);
   assert.equal(store.snapshot().settings.sidebar, false);
   assert.equal(store.snapshot().settings.turnBadges, false);
@@ -14,17 +18,24 @@ try {
   const reopened = new StateStore(file);
   assert.deepEqual(reopened.snapshot().settings, {
     sidebar: true, turnBadges: true, budgets: { primary: 2, secondary: 10 }, calibrationResetAt: null,
+    quotaAlgorithm: "standard",
   });
+  reopened.updateSettings({ quotaAlgorithm: "experimental" });
+  assert.equal(reopened.snapshot().settings.sidebar, true);
+  assert.equal(reopened.snapshot().settings.turnBadges, true);
   reopened.updateSettings({ sidebar: false, turnBadges: false, budgets: { primary: -1, secondary: 0 } });
   assert.equal(new StateStore(file).snapshot().settings.budgets.primary, 2);
   reopened.clearCalibrationEvidence("2026-09-28T12:00:00.000Z");
   const reset = new StateStore(file).snapshot();
+  assert.equal(reset.settings.quotaAlgorithm, "experimental");
   assert.equal(reset.settings.calibrationResetAt, "2026-09-28T12:00:00.000Z");
   assert.deepEqual(reset.sessions, {});
   const metrics = (completedAt, total) => ({ accountingVersion: 2, usageSource: 'turn-ledger',
     model: 'gpt-6-sol', completedAt, turnUsage: { input_tokens: 100, total_tokens: 100 },
     conversationUsage: { input_tokens: total, total_tokens: total }, quotaObservations: [] });
-  reopened.recordTurn({ session_id: 's', turn_id: 'new' }, metrics('2026-09-28T12:00:00Z', 200));
+  const quotaSnapshot = { at: "2026-09-28T11:59:59Z", limits: { limitId: "codex" } };
+  reopened.recordTurn({ session_id: "s", turn_id: "new" }, { ...metrics("2026-09-28T12:00:00Z", 200), quotaSnapshot });
+  assert.deepEqual(new StateStore(file).snapshot().sessions.s.turns[0].quotaSnapshot, quotaSnapshot);
   reopened.recordTurn({ session_id: 's', turn_id: 'old' }, metrics('2026-09-28T11:00:00Z', 100));
   const session = reopened.snapshot().sessions.s;
   assert.equal(session.conversationUsage.total_tokens, 200);
@@ -34,6 +45,8 @@ try {
   assert.equal(reopened.persistenceStatus().lastPersistedAt, reopened.snapshot().updatedAt);
 
   const failed = new StateStore(directory);
+  assert.throws(() => failed.updateSettings({ quotaAlgorithm: "experimental" }), { code: "EISDIR" });
+  assert.equal(failed.quotaAlgorithm, "standard");
   assert.throws(() => failed.setLimits({ primary: null }), { code: "EISDIR" });
   assert.equal(failed.persistenceStatus().error, "EISDIR");
   assert.equal(failed.persistenceStatus().lastPersistedAt, null);

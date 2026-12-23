@@ -1,4 +1,5 @@
 import { resolveUsageLineage, turnOrigin } from "./usage-lineage.mjs";
+import { adjustedCost, costParts, experimentalCalibration } from "./experimental-quota.mjs";
 
 // Relative weights use the OpenAI API standard short-context prices per 1M tokens.
 // ChatGPT/Codex quota accounting is separate; observed quota deltas calibrate the mapping.
@@ -62,8 +63,9 @@ function overlap(a, b) {
  * activity. No API-dollar budget or cross-model coefficient is assumed.
  * Account snapshots are rounded and can lag; even accepted evidence is approximate.
  */
-export function quotaCalibration(sessions = {}, _budgets, { now = Date.now(), resetAt = null, activeTurns = {} } = {}) {
-  return calibrate(resolveUsageLineage(sessions, activeTurns), now, resetAt);
+export function quotaCalibration(sessions = {}, _budgets, { now = Date.now(), resetAt = null, activeTurns = {}, experimental = false } = {}) {
+  const resolved = resolveUsageLineage(sessions, activeTurns);
+  return experimental ? experimentalCalibration(resolved, modelWeights, now, resetAt) : calibrate(resolved, now, resetAt);
 }
 
 function calibrate({ sessions, activeTurns }, now, resetAt) {
@@ -170,7 +172,12 @@ function calibrate({ sessions, activeTurns }, now, resetAt) {
 }
 
 function modelCoefficient(calibration, window, model) {
-  return calibration.models?.[normalizeModel(model)]?.[window] || unavailable();
+  const learned = calibration.models?.[normalizeModel(model)]?.[window];
+  if (learned) return learned;
+  if (calibration.experimental && calibration[window]?.percentPerCostUnit != null) {
+    return { ...calibration[window], samples: 0, confidence: "low", source: "pooled" };
+  }
+  return unavailable();
 }
 
 export function estimateTurnQuota(turn, calibration, fallbackModel = null) {
@@ -180,16 +187,19 @@ export function estimateTurnQuota(turn, calibration, fallbackModel = null) {
   const knownModel = modelWeights(model).known;
   const ambiguous = turn.usageSource === "cumulative-difference" && turn.subagents?.length > 0;
   const validUsage = hasUsage && knownModel && !ambiguous;
-  const cost = validUsage ? weightedCost(turn.usage, model) : null;
+  const parts = validUsage && calibration.experimental ? costParts(turn.usage, modelWeights(model)) : null;
+  const reference = validUsage ? weightedCost(turn.usage, model) : null;
   return Object.fromEntries(WINDOWS.map((window) => {
     const learned = modelCoefficient(calibration, window, model);
+    const cost = calibration.experimental
+      ? parts && learned.channelWeights && adjustedCost(parts, learned.channelWeights) : reference;
     const valid = cost !== null && Number.isFinite(cost) && learned.percentPerCostUnit !== null;
     return [window, {
       percent: valid ? cost * learned.percentPerCostUnit : null,
       source: valid ? learned.source : "unavailable",
       confidence: valid ? learned.confidence : "low",
       reason: valid ? null : !hasUsage ? "missing-token-usage" : !knownModel ? "unknown-model"
-        : ambiguous ? "ambiguous-subagent-usage" : learned.reason,
+        : ambiguous ? "ambiguous-subagent-usage" : calibration.experimental && !parts ? "invalid-token-usage" : learned.reason,
       samples: learned.samples,
     }];
   }));
@@ -271,7 +281,8 @@ export function estimateSessionQuota(session, calibration) {
     const missing = incomplete || estimates.some((estimate) => estimate.percent === null);
     return [window, {
       percent: missing ? null : estimates.reduce((sum, estimate) => sum + estimate.percent, 0),
-      source: missing ? "unavailable" : "calibrated",
+      source: missing ? "unavailable" : !calibration.experimental ? "calibrated"
+        : estimates.some((e) => e.source === "pooled") ? "pooled" : "experimental",
       reason: missing ? incomplete ? "incomplete-history"
         : estimates.find((estimate) => estimate.percent === null)?.reason || "insufficient-evidence" : null,
       scope: partialHistory ? "recorded-turns" : "conversation-lifetime",
@@ -283,7 +294,11 @@ export function estimateSessionQuota(session, calibration) {
 export function usageView(state, options) {
   const resolved = resolveUsageLineage(state.sessions, state.activeTurns);
   const { sessions } = resolved;
-  const calibration = calibrate(resolved, options?.now ?? Date.now(), options?.resetAt ?? state.settings?.calibrationResetAt);
+  const now = options?.now ?? Date.now();
+  const resetAt = options?.resetAt ?? state.settings?.calibrationResetAt;
+  const experimental = options?.experimental ?? (state.settings?.quotaAlgorithm === "experimental");
+  const calibration = experimental
+    ? experimentalCalibration(resolved, modelWeights, now, resetAt) : calibrate(resolved, now, resetAt);
   const activeTurns = Object.fromEntries(Object.entries(resolved.activeTurns).map(([id, turn]) => [id, {
     ...turn,
     quotaEstimate: estimateActiveTurnQuota(turn, calibration, sessions[id]?.model),

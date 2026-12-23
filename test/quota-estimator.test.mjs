@@ -205,3 +205,79 @@ test("duplicate intervals in the same session do not multiply the evidence", () 
   assert.equal(c.models[a.model].primary.intervals, 1);
   assert.ok(Math.abs(c.models[a.model].primary.percentPerCostUnit - 2000) < 1e-9);
 });
+
+test("experimental fit separates a threefold model difference using only concurrent mixed intervals", () => {
+  const a = [], b = [];
+  let used = 0;
+  for (let i = 0; i < 10; i++) {
+    const delta = i % 2 ? 10 : 6;
+    const params = { id: String(i), start: -60000 + i * 3000, end: -58000 + i * 3000, before: used, delta };
+    a.push(turn({ ...params, input: i % 2 ? 100000 : 300000 }));
+    b.push(turn({ ...params, model: "gpt-6.1-terra", input: i % 2 ? 300000 : 100000 }));
+    used += delta;
+  }
+  const sessions = { a: session(a), b: session(b) };
+  const result = calibration(sessions, { experimental: true });
+  assert.equal(result.primary.mixedSamples, 10);
+  assert.equal(result.primary.samples, 10);
+  assert.ok(Math.abs(result.models["gpt-6-sol"].primary.percentPerCostUnit - 10) < 1);
+  assert.ok(Math.abs(result.models["gpt-6.1-terra"].primary.percentPerCostUnit - 30) < 1);
+  const cold = estimateTurnQuota(turn({ model: "gpt-6-luna", input: 1000000 }), result);
+  assert.equal(cold.primary.source, "pooled");
+  assert.ok(Math.abs(cold.primary.percent - 2) < 0.1);
+  assert.equal(estimateTurnQuota(turn({ model: "unpriced" }), result).primary.percent, null);
+  assert.equal(usageView({ sessions }, { experimental: true, now: NOW }).sessions.a.quotaEstimate.primary.source, "experimental");
+});
+
+test("experimental account timeline retains rounded zero increments and splits resets per window", () => {
+  const turns = Array.from({ length: 101 }, (_, i) => {
+    const t = turn({ id: String(i), start: -210000 + 2000 * i, end: -209000 + 2000 * i, input: 1000 });
+    t.quotaObservations = [];
+    const snapshot = limits(Math.floor(i / 10));
+    snapshot.secondary.resetsAt += i;
+    t.quotaSnapshot = { at: t.completedAt, limits: snapshot };
+    return t;
+  });
+  const c = calibration({ s: session(turns) }, { experimental: true });
+  assert.equal(c.primary.samples, 2);
+  assert.equal(c.primary.intervals, 100);
+  assert.ok(Math.abs(c.primary.percentPerCostUnit - 100) < 1e-6);
+  assert.equal(c.secondary.percentPerCostUnit, null);
+  assert.equal(estimateTurnQuota(turn({ model: "gpt-6-luna" }), c).secondary.percent, null);
+  assert.equal(calibration({ s: session(turns) }, { experimental: true, resetAt: at(-12000) }).primary.percentPerCostUnit, null);
+});
+
+test("experimental channel corrections shrink toward one and keep API cost intact", () => {
+  const turns = [];
+  let used = 0;
+  for (let i = 0; i < 9; i++) {
+    const delta = [6, 5, 7][i % 3];
+    const t = turn({ id: String(i), start: -60000 + 3000 * i, end: -58000 + 3000 * i, before: used, delta });
+    t.usage = t.quotaObservations[0].usage = [
+      { input_tokens: 1000000 }, { input_tokens: 10000000, cached_input_tokens: 10000000 }, { output_tokens: 200000 },
+    ][i % 3];
+    turns.push(t);
+    used += delta;
+  }
+  const c = calibration({ s: session(turns) }, { experimental: true });
+  const weights = c.primary.channelWeights;
+  assert.ok(weights.cached < weights.input && weights.input < weights.output);
+  assert.ok(weights.cached > 5 / 6 && weights.output < 7 / 6);
+  assert.ok(estimateTurnQuota(turns[2], c).primary.percent > estimateTurnQuota(turns[1], c).primary.percent);
+  assert.equal(weightedCost(turns[1].usage, turns[1].model), 1);
+});
+
+test("experimental calibration rejects malformed counters, wrong buckets and active overlap", () => {
+  for (const change of [
+    (t) => { t.quotaObservations[0].before.limitId = "premium"; },
+    (t) => { t.usage.cached_input_tokens = 2000; },
+    (t) => { t.quotaObservations[0].after.primary.usedPercent = 9; },
+  ]) {
+    const t = turn();
+    change(t);
+    assert.equal(calibration({ s: session([t]) }, { experimental: true }).primary.samples, 0);
+  }
+  assert.equal(calibration({ s: session([turn()]) }, {
+    experimental: true, activeTurns: { a: { startedAt: at(-40000) } },
+  }).primary.samples, 0);
+});

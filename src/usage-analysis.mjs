@@ -63,17 +63,22 @@ function sessionIds(state) {
 
 export function createUsageAnalysis(store, { transcriptRoot } = {}) {
   const previews = createSessionPreviews(transcriptRoot);
-  let view;
-  let expiresAt = 0;
-  store.addEventListener("changed", () => { view = null; });
-  function snapshot() {
-    if (!view || Date.now() >= expiresAt) {
-      const computed = usageView(store.snapshot());
-      const limits = displayLimits(computed.limits);
-      view = { ...computed, limits, quotaWindows: limits?.quotaWindows ?? UNKNOWN_WINDOWS };
-      expiresAt = Date.now() + 5000;
+  const views = new Map();
+  store.addEventListener("changed", () => views.clear());
+  let sampledAt;
+  function snapshot(experimental = store.quotaAlgorithm === "experimental") {
+    // Both algorithms compare observations at the same cutoff and decay time.
+    if (!views.size || Date.now() >= sampledAt + 5000) {
+      views.clear();
+      sampledAt = Date.now();
     }
-    return view;
+    if (!views.has(experimental)) {
+      const computed = usageView(store.snapshot(), { experimental, now: sampledAt });
+      const limits = displayLimits(computed.limits);
+      const view = { ...computed, limits, quotaWindows: limits?.quotaWindows ?? UNKNOWN_WINDOWS };
+      views.set(experimental, view);
+    }
+    return views.get(experimental);
   }
   const retryAfter = new Map();
   const recoveryFiles = new Map();
@@ -125,7 +130,7 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
         .filter((session) => cwd == null || withinWorkspace(session.cwd, cwd))
         .sort((left, right) => String(right.updatedAt || "").localeCompare(String(left.updatedAt || "")));
     },
-    session(sessionId, { recover = false } = {}) {
+    session(sessionId, { recover = false, compareQuota = false } = {}) {
       const { state, record } = findSession(sessionId, recover);
       if (!record || resolveSession({ sessionId }, [record]).status !== "matched") return null;
       const { activeTurn } = record;
@@ -137,6 +142,25 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
         quotaEstimate: record.quotaEstimate ?? null,
         conversationQuotaEstimate: conversationQuota(record.quotaEstimate, activeTurn, state.quotaWindows),
         quotaWindows: state.quotaWindows,
+        ...(compareQuota ? { quotaComparison: Object.fromEntries(
+          [["standard", false], ["experimental", true]].map(([algorithm, experimental]) => {
+            const view = snapshot(experimental);
+            const session = sessionRecord(view, sessionId);
+            const turn = session.activeTurn || session.turns?.at(-1);
+            const model = turn?.model || session.model || null;
+            return [algorithm, {
+              model,
+              running: Boolean(session.activeTurn),
+              latest: turn?.quotaEstimate ?? null,
+              cumulative: conversationQuota(session.quotaEstimate, session.activeTurn, view.quotaWindows),
+              evidence: {
+                primary: view.calibration.primary,
+                secondary: view.calibration.secondary,
+                model: view.calibration.models?.[String(model || "").trim().toLowerCase()] ?? null,
+              },
+            }];
+          }),
+        ) } : {}),
         lineage: record.lineage ?? activeTurn?.lineage ?? null,
         historyStatus: record.historyStatus ?? null,
         unattributedSubagents: record.unattributedSubagents ?? activeTurn?.unattributedSubagents ?? [],
