@@ -17,10 +17,12 @@ export function drainHookEvents(store, directory = queuePath(), logger = console
     const filename = path.join(directory, file.name);
     try {
       const entry = JSON.parse(fs.readFileSync(filename, "utf8"));
+      if (typeof entry?.transcript_path !== "string" || typeof entry.session_id !== "string"
+        || typeof entry.turn_id !== "string") continue;
       if (!byTranscript.has(entry.transcript_path)) byTranscript.set(entry.transcript_path, []);
       byTranscript.get(entry.transcript_path).push({ entry, filename });
     } catch (error) {
-      if (error.code !== "ENOENT") logger.warn?.(`Could not read hook event ${file.name}: ${error.code || error.name}`);
+      if (error.code !== "ENOENT") logger.warn?.(`Could not read a hook event: ${error.code || error.name}`);
     }
   }
 
@@ -35,9 +37,9 @@ export function drainHookEvents(store, directory = queuePath(), logger = console
         const turn = available.get(entry.turn_id);
         if (!turn || turn.sessionId !== entry.session_id) continue;
         if (!imported.has(turn.turnId)) {
-          store.recordTurn({ ...entry, cwd: entry.cwd ?? turn.cwd }, turn.metrics);
+          const changed = store.recordTurn({ ...entry, cwd: entry.cwd ?? turn.cwd }, turn.metrics);
           imported.add(turn.turnId);
-          saved += 1;
+          if (changed !== false) saved += 1;
         }
         fs.unlinkSync(filename);
       }

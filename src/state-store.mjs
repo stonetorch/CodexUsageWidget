@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.mjs";
+import { forkHistorySource } from "./usage-lineage.mjs";
 
 export const DEFAULT_SETTINGS = Object.freeze({
   sidebar: false,
@@ -9,6 +10,32 @@ export const DEFAULT_SETTINGS = Object.freeze({
   calibrationResetAt: null,
 });
 const EMPTY_STATE = { version: 5, updatedAt: null, limits: null, sessions: {}, settings: DEFAULT_SETTINGS };
+
+function transcriptTurn(turnId, metrics, lastAssistantMessage = null) {
+  return {
+    turnId,
+    startedAt: metrics.startedAt || null,
+    completedAt: metrics.completedAt || null,
+    accountingVersion: metrics.accountingVersion || 1,
+    usageSource: metrics.usageSource || "unknown",
+    completionOrdinal: metrics.completionOrdinal ?? null,
+    parentTurnId: metrics.parentTurnId ?? null,
+    rootTurnId: metrics.rootTurnId ?? null,
+    model: metrics.model || null,
+    usage: metrics.turnUsage,
+    rateLimitDelta: metrics.rateLimitDelta,
+    quotaObservations: metrics.quotaObservations || [],
+    lastAssistantMessage,
+  };
+}
+
+function applyLineage(session, lineage) {
+  if (!lineage) return;
+  if (JSON.stringify(forkHistorySource(session.lineage)) !== JSON.stringify(forkHistorySource(lineage))) {
+    delete session.forkHistory;
+  }
+  session.lineage = lineage;
+}
 
 export class StateStore extends EventTarget {
   constructor(filePath = statePath()) {
@@ -71,12 +98,33 @@ export class StateStore extends EventTarget {
     this.#commit();
   }
 
+  recordRolloutMetadata({ sessionId, cwd, lineage }, historyTruncated) {
+    const previous = Object.hasOwn(this.state.sessions, sessionId) ? this.state.sessions[sessionId] : null;
+    const changedLineage = lineage && JSON.stringify(previous?.lineage) !== JSON.stringify(lineage);
+    if (!changedLineage && (!historyTruncated || previous?.historyTruncated)) return;
+    const session = previous || { sessionId, cwd, model: null, conversationUsage: null, turns: [] };
+    applyLineage(session, lineage);
+    if (historyTruncated) session.historyTruncated = true;
+    session.updatedAt ||= new Date().toISOString();
+    Object.defineProperty(this.state.sessions, sessionId, { value: session, enumerable: true, writable: true, configurable: true });
+    this.#commit();
+  }
+
+  recordForkHistory(metadata, records, complete) {
+    const session = Object.hasOwn(this.state.sessions, metadata.sessionId) ? this.state.sessions[metadata.sessionId] : null;
+    if (!session || session.lineage?.kind !== "fork") return;
+    if (!complete && session.forkHistory?.complete) return;
+    const history = { complete, turns: records.map(({ turnId, metrics }) => transcriptTurn(turnId, metrics)) };
+    if (JSON.stringify(session.forkHistory) === JSON.stringify(history)) return;
+    session.forkHistory = history;
+    this.#commit();
+  }
+
   recordTurn(event, metrics) {
     const sessionId = event.session_id || event.sessionId;
     const turnId = event.turn_id || event.turnId;
-    if (!sessionId || !turnId || !metrics) return;
+    if (!sessionId || !turnId || !metrics || metrics.usageSource === "inherited-copy") return false;
     const previousActiveTurn = this.activeTurns.get(sessionId);
-    if (previousActiveTurn?.turnId === turnId) this.activeTurns.delete(sessionId);
     const session = (Object.hasOwn(this.state.sessions, sessionId) ? this.state.sessions[sessionId] : null) || {
       sessionId,
       cwd: event.cwd || null,
@@ -85,34 +133,38 @@ export class StateStore extends EventTarget {
       turns: [],
       updatedAt: null,
     };
-    session.cwd = event.cwd || session.cwd;
+    const previousTurn = session.turns.find((turn) => turn.turnId === turnId);
+    const record = transcriptTurn(turnId, { ...metrics, model: metrics.model || event.model },
+      event.last_assistant_message || metrics.lastAssistantMessage || previousTurn?.lastAssistantMessage || null);
     const metricsAt = metrics.completedAt || null;
     const accountingVersion = metrics.accountingVersion || 1;
     const previousVersion = session.usageAccountingVersion || 1;
+    const updatesUsage = metrics.conversationUsage != null && (accountingVersion > previousVersion
+      || (accountingVersion === previousVersion && (!session.usageUpdatedAt
+        || (metricsAt && Date.parse(metricsAt) >= Date.parse(session.usageUpdatedAt)))));
+    if (JSON.stringify(previousTurn) === JSON.stringify(record)
+      && (!updatesUsage || JSON.stringify(session.conversationUsage) === JSON.stringify(metrics.conversationUsage))
+      && (!metrics.lineage || JSON.stringify(session.lineage) === JSON.stringify(metrics.lineage))
+      && (!event.cwd || event.cwd === session.cwd)) {
+      if (previousActiveTurn?.turnId === turnId) this.setActiveTurn(sessionId, null);
+      return false;
+    }
+
+    if (previousActiveTurn?.turnId === turnId) this.activeTurns.delete(sessionId);
+    session.cwd = event.cwd || session.cwd;
+    applyLineage(session, metrics.lineage);
     // Legacy completion times may be the recovery time, not the source time.
     // A verified ledger replaces legacy totals even when its real timestamp is older.
-    if (accountingVersion > previousVersion || (accountingVersion === previousVersion
-      && (!session.usageUpdatedAt || (metricsAt && Date.parse(metricsAt) >= Date.parse(session.usageUpdatedAt))))) {
+    if (updatesUsage) {
       session.model = metrics.model || event.model || session.model;
       session.conversationUsage = metrics.conversationUsage;
       session.usageUpdatedAt = metricsAt;
       session.usageAccountingVersion = accountingVersion;
     }
     session.updatedAt = new Date().toISOString();
-    const record = {
-      turnId,
-      startedAt: metrics.startedAt || null,
-      completedAt: metricsAt,
-      accountingVersion,
-      usageSource: metrics.usageSource || "unknown",
-      model: metrics.model || event.model || null,
-      usage: metrics.turnUsage,
-      rateLimitDelta: metrics.rateLimitDelta,
-      quotaObservations: metrics.quotaObservations || [],
-      lastAssistantMessage: event.last_assistant_message || metrics.lastAssistantMessage || null,
-    };
-    session.turns = [...session.turns.filter((turn) => turn.turnId !== turnId), record]
-      .sort((a, b) => String(a.completedAt || "").localeCompare(String(b.completedAt || ""))).slice(-200);
+    const turns = [...session.turns.filter((turn) => turn.turnId !== turnId), record];
+    if (turns.length > 200) session.historyTruncated = true;
+    session.turns = turns.sort((a, b) => String(a.completedAt || "").localeCompare(String(b.completedAt || ""))).slice(-200);
     Object.defineProperty(this.state.sessions, sessionId, { value: session, enumerable: true, writable: true, configurable: true });
 
     const newest = Object.values(this.state.sessions)
@@ -124,6 +176,7 @@ export class StateStore extends EventTarget {
       if (previousActiveTurn?.turnId === turnId) this.activeTurns.set(sessionId, previousActiveTurn);
       throw error;
     }
+    return true;
   }
 
   #read() {

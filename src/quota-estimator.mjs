@@ -1,3 +1,5 @@
+import { resolveUsageLineage, turnOrigin } from "./usage-lineage.mjs";
+
 // Relative weights use the OpenAI API standard short-context prices per 1M tokens.
 // ChatGPT/Codex quota accounting is separate; observed quota deltas calibrate the mapping.
 export const MODEL_WEIGHTS = Object.freeze({
@@ -60,11 +62,29 @@ function overlap(a, b) {
  * activity. No API-dollar budget or cross-model coefficient is assumed.
  * Account snapshots are rounded and can lag; even accepted evidence is approximate.
  */
-export function quotaCalibration(sessions = {}, _budgets, { now = Date.now(), resetAt = null } = {}) {
-  const turns = Object.entries(sessions).flatMap(([sessionId, session]) => (session.turns || []).map((turn) => ({
-    turn, sessionId, model: normalizeModel(turn.model || session.model),
-    start: timestamp(turn.startedAt), end: timestamp(turn.completedAt),
-  })));
+export function quotaCalibration(sessions = {}, _budgets, { now = Date.now(), resetAt = null, activeTurns = {} } = {}) {
+  return calibrate(resolveUsageLineage(sessions, activeTurns), now, resetAt);
+}
+
+function calibrate({ sessions, activeTurns }, now, resetAt) {
+  const native = [];
+  const copied = new Map();
+  for (const [sessionId, session] of Object.entries(sessions)) {
+    for (const turn of session.turns) {
+      const item = {
+        turn, sessionId: turn.originSessionId || sessionId, model: normalizeModel(turn.model || session.model),
+        start: timestamp(turn.startedAt), end: timestamp(turn.completedAt),
+      };
+      if (turn.inherited) copied.set(turnOrigin(sessionId, turn), item);
+      else native.push(item);
+    }
+  }
+  for (const item of native) copied.delete(turnOrigin(item.sessionId, item.turn));
+  const turns = [...native, ...copied.values()];
+  const running = Object.entries(activeTurns).map(([sessionId, turn]) => ({
+    turn, sessionId, start: timestamp(turn.startedAt), end: null,
+  }));
+  const activity = [...turns, ...running];
   const reset = timestamp(resetAt);
   const result = { models: {}, primary: unavailable(), secondary: unavailable() };
   for (const model of new Set(turns.map((item) => item.model))) {
@@ -92,7 +112,8 @@ export function quotaCalibration(sessions = {}, _budgets, { now = Date.now(), re
           || before.usedPercent < 0 || after.usedPercent > 100 || after.usedPercent < before.usedPercent) continue;
         const span = { start, end };
         // Incomplete timestamps from other sessions cannot establish isolation.
-        const concurrent = turns.some((other) => {
+        const concurrent = activity.some((other) => {
+          if (turnOrigin(other.sessionId, other.turn) === turnOrigin(item.sessionId, item.turn)) return false;
           if (other.sessionId === item.sessionId) return false;
           if (other.end !== null && other.end <= start) return false;
           if (other.start !== null && other.start >= end) return false;
@@ -157,7 +178,8 @@ export function estimateTurnQuota(turn, calibration, fallbackModel = null) {
   const model = turn.model || fallbackModel;
   const hasUsage = turn.accountingVersion === 2 && turn.usage != null;
   const knownModel = modelWeights(model).known;
-  const validUsage = hasUsage && knownModel;
+  const ambiguous = turn.usageSource === "cumulative-difference" && turn.subagents?.length > 0;
+  const validUsage = hasUsage && knownModel && !ambiguous;
   const cost = validUsage ? weightedCost(turn.usage, model) : null;
   return Object.fromEntries(WINDOWS.map((window) => {
     const learned = modelCoefficient(calibration, window, model);
@@ -166,32 +188,15 @@ export function estimateTurnQuota(turn, calibration, fallbackModel = null) {
       percent: valid ? cost * learned.percentPerCostUnit : null,
       source: valid ? learned.source : "unavailable",
       confidence: valid ? learned.confidence : "low",
-      reason: valid ? null : !hasUsage ? "missing-token-usage" : !knownModel ? "unknown-model" : learned.reason,
+      reason: valid ? null : !hasUsage ? "missing-token-usage" : !knownModel ? "unknown-model"
+        : ambiguous ? "ambiguous-subagent-usage" : learned.reason,
       samples: learned.samples,
     }];
   }));
 }
 
 export function estimateActiveTurnQuota(turn, calibration, fallbackModel = null) {
-  const estimated = estimateTurnQuota(turn, calibration, fallbackModel);
-  if (!estimated) return null;
-  for (const window of WINDOWS) {
-    if (estimated[window].percent !== null) continue;
-    const observations = (turn.quotaObservations || []).filter((item) => {
-      const before = item.before?.[window], after = item.after?.[window];
-      return item.before?.limitId === "codex" && item.after?.limitId === "codex"
-        && before?.resetsAt > 0 && before.resetsAt === after?.resetsAt
-        && Number.isFinite(before.usedPercent) && Number.isFinite(after.usedPercent)
-        && after.usedPercent >= before.usedPercent;
-    });
-    if (!observations.length) continue;
-    const first = observations[0].before[window];
-    const last = observations.at(-1).after[window];
-    if (first.resetsAt !== last.resetsAt || last.usedPercent < first.usedPercent) continue;
-    estimated[window] = { percent: last.usedPercent - first.usedPercent,
-      source: "observed-lower-bound", confidence: "high", reason: null };
-  }
-  return estimated;
+  return estimateTurnQuota(turn, calibration, fallbackModel);
 }
 
 function normalizedUsage(usage = {}) {
@@ -239,11 +244,13 @@ export function usageSummary(usage = {}, model, referenceCost = null, approximat
 function sessionUsageSummary(session) {
   const turns = session.turns || [];
   const verified = turns.filter((turn) => turn.accountingVersion === 2 && turn.usage != null);
-  if (!verified.length && !session.conversationUsage) return null;
+  const fork = session.lineage?.kind === "fork";
+  if (!verified.length && (fork || !session.conversationUsage)) return null;
   const recordedUsage = verified.reduce((sum, turn) => addUsage(sum, normalizedUsage(turn.usage)), normalizedUsage());
-  const conversationUsage = normalizedUsage(session.conversationUsage);
-  const usage = conversationUsage.total_tokens >= recordedUsage.total_tokens ? conversationUsage : recordedUsage;
-  const incomplete = verified.length !== turns.length || usage.total_tokens > recordedUsage.total_tokens;
+  const conversationUsage = normalizedUsage(session.conversationUsage ?? undefined);
+  const usage = !fork && conversationUsage.total_tokens >= recordedUsage.total_tokens ? conversationUsage : recordedUsage;
+  const incomplete = verified.length !== turns.length || usage.total_tokens > recordedUsage.total_tokens
+    || session.historyTruncated || (fork && session.historyStatus !== "resolved");
   const summary = usageSummary(usage, session.model, null, incomplete);
   summary.referenceCost = incomplete || verified.some((turn) => !modelWeights(turn.model || session.model).known)
     ? null : verified.reduce((sum, turn) => sum + weightedCost(turn.usage, turn.model || session.model), 0);
@@ -257,7 +264,8 @@ export function estimateSessionQuota(session, calibration) {
   const recordedTokens = turns.reduce((sum, turn) => sum + Number(turn.usage?.total_tokens || 0), 0);
   const incomplete = turns.length === 0
     || turns.some((turn) => turn.accountingVersion !== 2 || turn.usage == null);
-  const partialHistory = !incomplete && totalTokens > recordedTokens;
+  const fork = session.lineage?.kind === "fork";
+  const partialHistory = Boolean(session.historyTruncated || (fork ? session.historyStatus !== "resolved" : totalTokens > recordedTokens));
   return Object.fromEntries(WINDOWS.map((window) => {
     const estimates = turns.map((turn) => estimateTurnQuota(turn, calibration, session.model)[window]);
     const missing = incomplete || estimates.some((estimate) => estimate.percent === null);
@@ -273,12 +281,10 @@ export function estimateSessionQuota(session, calibration) {
 }
 
 export function usageView(state, options) {
-  const sessions = state.sessions || {};
-  const calibration = quotaCalibration(sessions, state.settings?.budgets, {
-    resetAt: state.settings?.calibrationResetAt,
-    ...options,
-  });
-  const activeTurns = Object.fromEntries(Object.entries(state.activeTurns || {}).map(([id, turn]) => [id, {
+  const resolved = resolveUsageLineage(state.sessions, state.activeTurns);
+  const { sessions } = resolved;
+  const calibration = calibrate(resolved, options?.now ?? Date.now(), options?.resetAt ?? state.settings?.calibrationResetAt);
+  const activeTurns = Object.fromEntries(Object.entries(resolved.activeTurns).map(([id, turn]) => [id, {
     ...turn,
     quotaEstimate: estimateActiveTurnQuota(turn, calibration, sessions[id]?.model),
     usageSummary: turn.usage == null ? null : usageSummary(turn.usage, turn.model || sessions[id]?.model),

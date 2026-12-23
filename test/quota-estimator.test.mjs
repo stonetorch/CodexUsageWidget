@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { weightedCost, quotaCalibration, estimateTurnQuota, estimateActiveTurnQuota, usageSummary, usageView } from "../src/quota-estimator.mjs";
 
-test("active turn uses observed quota growth when calibration is unavailable", () => {
+test("active turn does not attribute account-wide quota growth", () => {
   const observation = (before, after) => ({ before: { limitId: "codex", primary: { usedPercent: before, resetsAt: 100 } },
     after: { limitId: "codex", primary: { usedPercent: after, resetsAt: 100 } } });
   const active = { accountingVersion: 2, model: "gpt-6-sol", usage: { input_tokens: 100 },
     quotaObservations: [observation(27, 30), observation(30, 33)] };
   const result = estimateActiveTurnQuota(active, { models: {} });
-  assert.equal(result.primary.percent, 6);
-  assert.equal(result.primary.source, "observed-lower-bound");
+  assert.equal(result.primary.percent, null);
+  assert.equal(result.primary.source, "unavailable");
   assert.equal(result.secondary.percent, null);
 });
 

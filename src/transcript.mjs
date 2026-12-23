@@ -64,7 +64,8 @@ function transcriptEntries(text) {
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
-      entries.push(JSON.parse(line));
+      const entry = JSON.parse(line);
+      if (entry && typeof entry.type === "string") entries.push(entry);
     } catch {
       // A concurrently written final line can be incomplete. Ignore it and retry on the next hook.
     }
@@ -73,60 +74,121 @@ function transcriptEntries(text) {
   return entries;
 }
 
-export function parseTranscriptText(text, requestedTurnId = null) {
-  return parseTranscriptEntries(transcriptEntries(text), requestedTurnId);
+function ordinal(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function parseTranscriptEntries(entries, requestedTurnId = null) {
-  let targetIndex = -1;
-  let turnId = requestedTurnId;
-  let model = null;
-  let startedAt = null;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (entry.type !== "turn_context") continue;
-    const candidate = entry.payload?.turn_id ?? entry.payload?.turnId;
-    if (!requestedTurnId || candidate === requestedTurnId) {
-      targetIndex = index;
-      turnId = candidate || turnId;
-      model = entry.payload?.model ?? null;
-      startedAt = entryTimestamp(entry);
-      break;
-    }
+export function transcriptMetadata(entry) {
+  if (entry?.type !== "session_meta" || !entry.payload?.id) return null;
+  const meta = entry.payload;
+  const spawn = meta.source?.subagent?.thread_spawn;
+  const subagentParent = spawn?.parent_thread_id || meta.parent_thread_id;
+  const forkParent = meta.forked_from_id || (!subagentParent && meta.history_base?.thread_id);
+  let lineage = null;
+  if (forkParent) {
+    lineage = {
+      kind: "fork", parentSessionId: forkParent,
+      endOrdinalExclusive: ordinal(meta.forked_from_ordinal_exclusive)
+        ?? (meta.history_base?.thread_id === forkParent ? ordinal(meta.history_base.end_ordinal_exclusive) : null),
+      historyBase: meta.history_base?.thread_id ? {
+        sessionId: meta.history_base.thread_id,
+        endOrdinalExclusive: ordinal(meta.history_base.end_ordinal_exclusive),
+        endByteOffset: ordinal(meta.history_base.end_byte_offset),
+      } : null,
+      attached: meta.attached_thread === true,
+      threadSource: typeof meta.thread_source === "string" ? meta.thread_source : null,
+      source: meta.forked_from_id ? "forked_from_id" : "history_base",
+      createdAt: entryTimestamp(entry),
+    };
+  } else if (subagentParent) {
+    lineage = {
+      kind: "subagent", parentSessionId: subagentParent,
+      source: spawn?.parent_thread_id ? "thread_spawn" : "parent_thread_id",
+      historyStartOrdinal: ordinal(meta.subagent_history_start_ordinal),
+    };
   }
-  if (targetIndex < 0) return null;
+  return { sessionId: meta.id, cwd: meta.cwd || null, lineage };
+}
 
-  let baselineUsage = null;
-  for (let index = targetIndex - 1; index >= 0; index -= 1) {
-    const payload = entries[index]?.payload;
-    if (entries[index]?.type === "event_msg" && payload?.type === "token_count" && payload.info) {
-      if (payload.info.total_token_usage) {
-        baselineUsage = payload.info.total_token_usage;
-        break;
+function turnContextId(entry) {
+  return entry.payload?.turn_id ?? entry.payload?.turnId;
+}
+
+function taskEvent(entry, type) {
+  return entry.type === "event_msg" && entry.payload?.type === type;
+}
+
+function indexTurns(entries, metadata) {
+  const turns = new Map();
+  let latestTurnId = null;
+  let baseline = null;
+  for (const [index, entry] of entries.entries()) {
+    const payload = entry.payload;
+    const id = turnContextId(entry);
+    if (taskEvent(entry, "task_started") && id) {
+      turns.set(id, { started: entry });
+    } else if (entry.type === "turn_context") {
+      const turn = turns.get(id) || {};
+      if (turn.contextIndex == null) {
+        turn.contextIndex = index;
+        turn.baseline = baseline;
       }
+      turns.set(id, turn);
+      latestTurnId = id;
+    } else if (entry.type === "token_usage_record" && id) {
+      const turn = turns.get(id) || {};
+      if (metadata?.sessionId && payload.thread_id && payload.thread_id !== metadata.sessionId) {
+        turn.foreignLedger = true;
+      } else {
+        turn.ledger = { ...turn.ledger, ...payload };
+      }
+      turns.set(id, turn);
+    } else if (taskEvent(entry, "token_count") && payload.info?.total_token_usage) {
+      baseline = payload.info.total_token_usage;
     }
   }
+  return { turns, latestTurnId };
+}
+
+export function parseTranscriptText(text, requestedTurnId = null) {
+  const entries = transcriptEntries(text);
+  const metadata = transcriptMetadata(entries.find((entry) => entry.type === "session_meta"));
+  const index = indexTurns(entries, metadata);
+  const turnId = requestedTurnId ?? index.latestTurnId;
+  return parseTranscriptEntries(entries, turnId, metadata, index.turns.get(turnId));
+}
+
+function parseTranscriptEntries(entries, turnId, metadata, indexed, allowUnmeasured = false) {
+  if (indexed?.contextIndex == null) return null;
+  const { contextIndex, started, baseline: baselineUsage, ledger } = indexed;
+  const context = entries[contextIndex];
+  const { lineage } = metadata || {};
+  if (lineage?.historyStartOrdinal != null && ordinal(context.ordinal) !== null
+    && context.ordinal < lineage.historyStartOrdinal) return null;
+  const attribution = started?.payload?.turn_attribution;
+  const startedAt = entryTimestamp(started) || entryTimestamp(context);
+  const rootTurnId = attribution?.root_turn_id || started?.payload?.root_turn_id
+    || context.payload?.root_turn_id || ledger?.root_turn_id || null;
+  const model = context.payload?.model ?? ledger?.model ?? null;
+  const explicitTurnUsage = ledger?.turn_token_usage || null;
+  const threadUsage = ledger?.thread_token_usage || null;
 
   let finalUsage = null;
   let previousUsage = baselineUsage;
   let counterReset = false;
-  let explicitTurnUsage = null;
-  let threadUsage = null;
   let finalLimits = null;
   let previousSnapshot = null;
   const quotaObservations = [];
   let lastAssistantMessage = null;
   let lastUserMessage = null;
   let completedAt = startedAt;
-  for (let index = targetIndex + 1; index < entries.length; index += 1) {
-    if (entries[index]?.type === "turn_context") break;
-    completedAt = entryTimestamp(entries[index]) || completedAt;
-    const payload = entries[index]?.payload;
-    if (entries[index]?.type === "token_usage_record" && payload?.turn_id === turnId) {
-      explicitTurnUsage = payload.turn_token_usage || explicitTurnUsage;
-      threadUsage = payload.thread_token_usage || threadUsage;
-    }
-    if (entries[index]?.type === "event_msg" && payload?.type === "token_count" && payload.info) {
+  let completionOrdinal = null;
+  for (let index = contextIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if ((entry.type === "turn_context" || taskEvent(entry, "task_started")) && turnContextId(entry) !== turnId) break;
+    completedAt = entryTimestamp(entry) || completedAt;
+    const payload = entry.payload;
+    if (taskEvent(entry, "token_count") && payload.info) {
       const nextUsage = payload.info.total_token_usage;
       if (!nextUsage) continue;
       if (previousUsage && TOKEN_FIELDS.some((field) => Number(nextUsage[field] || 0) < Number(previousUsage[field] || 0))) {
@@ -157,15 +219,24 @@ function parseTranscriptEntries(entries, requestedTurnId = null) {
     }
     lastAssistantMessage = extractAssistantText(entries[index]) || lastAssistantMessage;
     lastUserMessage = extractUserText(entries[index]) || lastUserMessage;
-    if (entries[index]?.type === "event_msg" && payload?.type === "task_complete") break;
+    if ((taskEvent(entry, "task_complete") || taskEvent(entry, "turn_aborted")) && (!payload.turn_id || payload.turn_id === turnId)) {
+      completionOrdinal = ordinal(entry.ordinal);
+      break;
+    }
   }
-  if (!finalUsage && !explicitTurnUsage) return null;
+  if (!allowUnmeasured && !finalUsage && !explicitTurnUsage) return null;
   // Missing baseline is not zero: compacted/forked transcripts can start with a
   // large inherited cumulative counter. Prefer the explicit per-turn ledger.
   const monotonic = !counterReset && baselineUsage && finalUsage && TOKEN_FIELDS.every((field) =>
     Number(finalUsage[field] || 0) >= Number(baselineUsage[field] || 0));
-  const turnUsage = explicitTurnUsage || (monotonic ? subtractUsage(finalUsage, baselineUsage) : null);
-  const conversationUsage = threadUsage || finalUsage || {};
+  const originalStartSeconds = started?.payload?.started_at;
+  const precedesFork = lineage?.kind === "fork" && lineage.createdAt && (
+    (startedAt && startedAt < lineage.createdAt)
+    || (Number.isSafeInteger(originalStartSeconds) && (originalStartSeconds + 1) * 1000 <= Date.parse(lineage.createdAt))
+  );
+  const inheritedCopy = Boolean(precedesFork || (lineage && indexed.foreignLedger && !ledger));
+  const turnUsage = inheritedCopy ? null : explicitTurnUsage || (monotonic ? subtractUsage(finalUsage, baselineUsage) : null);
+  const conversationUsage = threadUsage || finalUsage;
 
   return {
     turnId,
@@ -173,9 +244,14 @@ function parseTranscriptEntries(entries, requestedTurnId = null) {
     startedAt,
     completedAt,
     accountingVersion: 2,
-    usageSource: explicitTurnUsage ? "turn-ledger" : turnUsage ? "cumulative-difference" : "unknown",
+    usageSource: inheritedCopy ? "inherited-copy" : explicitTurnUsage ? "turn-ledger" : turnUsage ? "cumulative-difference" : "unknown",
+    lineage: lineage || null,
+    completionOrdinal,
+    rootTurnId,
+    parentTurnId: attribution?.parent_turn_id || null,
     turnUsage,
-    conversationUsage: Object.fromEntries(TOKEN_FIELDS.map((field) => [field, Number(conversationUsage[field] || 0)])),
+    conversationUsage: conversationUsage
+      ? Object.fromEntries(TOKEN_FIELDS.map((field) => [field, Number(conversationUsage[field] || 0)])) : null,
     // Retained for consumers of the old field; calibration uses interval evidence.
     rateLimitDelta: { primary: null, secondary: null },
     quotaObservations,
@@ -189,60 +265,84 @@ export function parseTranscriptFile(filePath, turnId = null) {
   return parseTranscriptText(fs.readFileSync(filePath, "utf8"), turnId);
 }
 
+export function readTranscriptMetadata(filePath) {
+  // Rollouts start with one session_meta line, which may include long instructions.
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const chunks = [];
+    const buffer = Buffer.alloc(16 * 1024);
+    for (let offset = 0; offset < 2 * 1024 * 1024; offset += buffer.length) {
+      const bytes = fs.readSync(fd, buffer);
+      const newline = buffer.subarray(0, bytes).indexOf(10);
+      chunks.push(Buffer.from(buffer.subarray(0, newline < 0 ? bytes : newline)));
+      if (newline >= 0 || bytes < buffer.length) return transcriptMetadata(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function parseLatestCompletedTranscriptFile(filePath) {
   return parseCompletedTranscriptFile(filePath).at(-1) || null;
 }
 
-export function parseActiveTranscriptFile(filePath) {
-  const entries = transcriptEntries(fs.readFileSync(filePath, "utf8"));
-  let sessionId = null, cwd = null, turnId = null, completed = false, context = null;
+export function parseTranscriptRollout(filePath, limit = Infinity, requestedTurnIds = null, endOrdinalExclusive = null) {
+  const allEntries = transcriptEntries(fs.readFileSync(filePath, "utf8"));
+  const entries = endOrdinalExclusive === null ? allEntries : allEntries.filter((entry) =>
+    entry.type === "session_meta" || (ordinal(entry.ordinal) !== null && entry.ordinal < endOrdinalExclusive));
+  const metadata = transcriptMetadata(entries.find((entry) => entry.type === "session_meta"));
+  if (!metadata) return { metadata: null, active: null, completed: [] };
+
+  let activeTurnId = null;
+  let started = null;
+  const completedTurnIds = new Set();
   for (const entry of entries) {
-    if (entry.type === "session_meta") {
-      sessionId = entry.payload?.id || sessionId;
-      cwd = entry.payload?.cwd || cwd;
-    } else if (entry.type === "event_msg" && entry.payload?.type === "task_started") {
-      turnId = entry.payload?.turn_id || turnId;
-      completed = false;
+    if (taskEvent(entry, "task_started")) {
+      activeTurnId = turnContextId(entry);
+      started = entry;
     } else if (entry.type === "turn_context") {
-      turnId = entry.payload?.turn_id ?? entry.payload?.turnId ?? null;
-      context = entry;
-      completed = false;
-    } else if (entry.type === "event_msg" && entry.payload?.type === "task_complete") {
-      if (!entry.payload?.turn_id || entry.payload.turn_id === turnId) completed = true;
+      const turnId = turnContextId(entry);
+      if (turnId !== activeTurnId && completedTurnIds.has(turnId)) continue;
+      if (turnId !== activeTurnId) started = entry;
+      activeTurnId = turnId;
+    } else if (taskEvent(entry, "task_complete") || taskEvent(entry, "turn_aborted")) {
+      const turnId = turnContextId(entry) || activeTurnId;
+      if (turnId && (activeTurnId === turnId || completedTurnIds.has(turnId))) completedTurnIds.add(turnId);
+      if (activeTurnId === turnId) activeTurnId = null;
     }
   }
-  if (!sessionId || !turnId || completed) return null;
-  const metrics = parseTranscriptEntries(entries, turnId) || {
-    turnId, model: context?.payload?.model || null, startedAt: entryTimestamp(context),
-    accountingVersion: 2, turnUsage: null,
-    lastUserMessage: entries.slice(Math.max(0, entries.indexOf(context) + 1)).map(extractUserText).find(Boolean) || null,
+
+  const { turns } = indexTurns(entries, metadata);
+  const record = (turnId, metrics) => ({ ...metadata, turnId, metrics });
+  const turnIds = requestedTurnIds ? [...completedTurnIds].filter((id) => requestedTurnIds.has(id))
+    : limit > 0 ? [...completedTurnIds].slice(-limit) : [];
+  const completed = turnIds
+    .map((turnId) => record(turnId, parseTranscriptEntries(entries, turnId, metadata, turns.get(turnId), true)))
+    .filter(({ metrics }) => metrics && metrics.usageSource !== "inherited-copy");
+  const startedOrdinal = ordinal(started?.ordinal);
+  const active = activeTurnId && (metadata.lineage?.historyStartOrdinal == null
+    || startedOrdinal === null || startedOrdinal >= metadata.lineage.historyStartOrdinal)
+    ? record(activeTurnId, parseTranscriptEntries(entries, activeTurnId, metadata, turns.get(activeTurnId), true) || {
+      model: null, startedAt: entryTimestamp(started), accountingVersion: 2, turnUsage: null,
+      usageSource: "unknown", lineage: metadata.lineage,
+      parentTurnId: started?.payload?.turn_attribution?.parent_turn_id || null,
+      rootTurnId: started?.payload?.root_turn_id || null,
+    }) : null;
+  const reachedBoundary = endOrdinalExclusive !== null && (endOrdinalExclusive === 0 || allEntries.some((entry) =>
+    ordinal(entry.ordinal) !== null && entry.ordinal + 1 >= endOrdinalExclusive));
+  return {
+    metadata, active: active?.metrics.usageSource === "inherited-copy" ? null : active, completed, reachedBoundary,
+    historyTruncated: limit > 0 && !requestedTurnIds && completedTurnIds.size > limit,
   };
-  return { sessionId, turnId, cwd, metrics };
+}
+
+export function parseActiveTranscriptFile(filePath) {
+  return parseTranscriptRollout(filePath, 1).active;
 }
 
 export function parseCompletedTranscriptFile(filePath, limit = Infinity, requestedTurnIds = null) {
-  const entries = transcriptEntries(fs.readFileSync(filePath, "utf8"));
-  let sessionId = null;
-  let cwd = null;
-  let activeTurnId = null;
-  const completedTurnIds = new Set();
-  for (const entry of entries) {
-    if (entry.type === "session_meta") {
-      sessionId = entry.payload?.id || sessionId;
-      cwd = entry.payload?.cwd || cwd;
-    } else if (entry.type === "turn_context") {
-      activeTurnId = entry.payload?.turn_id ?? entry.payload?.turnId ?? null;
-    } else if (entry.type === "event_msg" && entry.payload?.type === "task_complete") {
-      if (activeTurnId) completedTurnIds.add(activeTurnId);
-    }
-  }
-  if (!sessionId) return [];
-  const turnIds = requestedTurnIds
-    ? [...completedTurnIds].filter((id) => requestedTurnIds.has(id))
-    : [...completedTurnIds].slice(-limit);
-  return turnIds.map((turnId) => ({
-    sessionId, turnId, cwd, metrics: parseTranscriptEntries(entries, turnId),
-  })).filter((record) => record.metrics);
+  return parseTranscriptRollout(filePath, limit, requestedTurnIds).completed;
 }
 
 export function normalizeRateLimitsResult(result) {
