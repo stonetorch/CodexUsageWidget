@@ -103,7 +103,14 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.match(await (await fetch(base)).text(), /<title>Codex/);
     const script = await (await fetch(base + "/dashboard.js")).text();
     assert.doesNotThrow(() => new Function(script));
-    const { sessions } = await (await fetch(base + "/api/sessions")).json();
+    const { sessions, quotaBarMode } = await (await fetch(base + "/api/sessions")).json();
+    assert.equal(quotaBarMode, "segmented");
+    const setMode = (body) => fetch(base + "/api/quota/bar-mode", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal((await setMode({ quotaBarMode: "invalid" })).status, 400);
+    assert.deepEqual(await (await setMode({ quotaBarMode: "classic" })).json(), { quotaBarMode: "classic" });
+    assert.equal((await (await fetch(base + "/api/sessions")).json()).quotaBarMode, "classic");
     assert.deepEqual(sessions.map((session) => session.sessionId), [sessionId]);
     assert.equal(Object.hasOwn(sessions[0], "title"), false);
     const titled = await (await fetch(base + "/api/sessions?preview=1")).json();
@@ -116,6 +123,7 @@ test("records a Stop with the backend closed, then serves its usage and an older
     const review = await (await fetch(base + "/api/session?id=" + reviewId)).json();
     assert.equal(review.sessionId, reviewId);
     const session = await (await fetch(base + "/api/session?id=" + sessionId)).json();
+    assert.equal(session.quotaBarMode, "classic");
     assert.deepEqual(session.quotaWindows, { primary: "unknown", secondary: "unknown" });
     assert.equal(session.usageSummary.totalTokens, 110);
     assert.equal(session.turns[0].turnId, turnId);

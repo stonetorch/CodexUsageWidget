@@ -1,17 +1,21 @@
 import {
-  atom, Badge, Button, Heading, IconButton, on, plugin, read, Row, set,
+  atom, Badge, Box, Button, Heading, IconButton, List, ListItem, on, plugin, read, Row, set,
   Progress, Separator, Stack, Text, update, type PanelContext,
 } from "orca";
-import type { Metrics, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
+import type { Metrics, QuotaBarMode, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
 
 const snapshot = atom<Snapshot | null>(null);
 const refreshing = atom(false);
+const starting = atom(false);
+const modeError = atom(false);
 const expandedSessions = atom<ReadonlySet<string>>(new Set());
 const messages = {
   "no-workspace": "请在 Orca 中打开一个工作区。",
   "unmapped-workspace": "Orca 未提供可确认的工作区路径。",
   "remote-workspace": "此面板读取 Orca 所在机器的用量。当前工作区位于其他主机。",
-  offline: "无法连接本地用量后端。请启动后端并刷新。",
+  offline: "本地用量后端未运行。",
+  "launcher-missing": "找不到启动器。请先运行一次 CodexUsageWidget.exe，或设置 CODEX_USAGE_WIDGET_EXE。",
+  "startup-failed": "用量后端启动失败。请检查 launcher.log 后重试。",
   "api-error": "读取用量失败。请检查 Orca 工作区接口和当前后端版本。",
 };
 const fields: [keyof Usage, string][] = [
@@ -26,7 +30,7 @@ const count = new Intl.NumberFormat("zh-CN");
 const percent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const timestamp = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const graphemes = new Intl.Segmenter("zh-CN");
-let requestRefresh: (page?: number, clear?: boolean) => Promise<void>;
+let requestRefresh: (page?: number, clear?: boolean, start?: boolean, quotaBarMode?: QuotaBarMode) => Promise<void>;
 
 function relativeTime(when: number, now: number): string {
   const minutes = Math.floor((now - when) / 60_000);
@@ -56,24 +60,36 @@ export function setup(ctx: PanelContext): () => void {
   let page = 0;
   let workspaceId: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  requestRefresh = async (nextPage = page, clear = false) => {
+  requestRefresh = async (nextPage = page, clear = false, start = false, quotaBarMode) => {
     clearTimeout(timer);
     const request = ++generation;
     if (clear) {
       set(snapshot, null);
       set(expandedSessions, new Set());
     }
+    if (clear || quotaBarMode) set(modeError, false);
     set(refreshing, true);
+    set(starting, start);
     try {
-      const result = await plugin.request("usage.read", { page: nextPage });
+      const result = await plugin.request("usage.read", {
+        page: nextPage, ...(start ? { start } : {}), ...(quotaBarMode ? { quotaBarMode } : {}),
+      });
       if (ctx.signal.aborted || request !== generation) return;
+      if (quotaBarMode && result.state !== "ready") {
+        set(modeError, true);
+        return;
+      }
       page = result.state === "ready" ? result.page : 0;
       set(snapshot, result);
     } catch {
-      if (!ctx.signal.aborted && request === generation) set(snapshot, { state: "api-error" });
+      if (!ctx.signal.aborted && request === generation) {
+        if (quotaBarMode) set(modeError, true);
+        else set(snapshot, { state: "api-error" });
+      }
     } finally {
       if (!ctx.signal.aborted && request === generation) {
         set(refreshing, false);
+        set(starting, false);
         schedule();
       }
     }
@@ -92,8 +108,8 @@ export function setup(ctx: PanelContext): () => void {
   return () => clearTimeout(timer);
 }
 
-function QuotaMeter({ window, row, metrics, scope }: {
-  window: WindowName; row: SessionRow; metrics: Metrics; scope: string;
+function QuotaMeter({ window, row, metrics, scope, classic }: {
+  window: WindowName; row: SessionRow; metrics: Metrics; scope: string; classic: boolean;
 }) {
   const label = window === "primary" ? "5h" : "1w";
   const state = row.windows[window];
@@ -109,25 +125,44 @@ function QuotaMeter({ window, row, metrics, scope }: {
     const lowerBound = estimate?.source === "observed-lower-bound" || estimate?.source === "estimated-lower-bound";
     const displayed = lowerBound && value < Number.MAX_SAFE_INTEGER / 100 ? Math.floor(value * 100) / 100 : value;
     status = `${lowerBound ? "≥" : "≈"}${percent.format(displayed)}%${estimate?.partialHistory ? "（已记录轮次）" : ""}`;
-    progress = Math.min(100, displayed);
+    progress = classic ? displayed : value;
   }
+  const full = progress === undefined ? 0 : Math.floor(progress / 20);
+  const remainder = progress === undefined ? 0 : progress % 20;
+  const meterLabel = `${scope} ${label} ${status}`;
+  const bars = classic || full > 3 ? [] : Array.from({ length: full }, () => 100);
+  const partial = Number((remainder * 5).toFixed(10));
   return (
     <Stack gap="xs">
       <Row justify="between" gap="sm">
         <Text size="xs">{label}</Text>
         <Text muted={progress === undefined} size="xs" weight="medium">{status}</Text>
       </Row>
-      {progress === undefined ? null : <Progress label={`${scope} ${label} ${status}`} labelHidden value={progress} />}
+      {progress === undefined ? null : classic ? (
+        <Progress label={meterLabel} labelHidden value={Math.min(100, progress)} />
+      ) : (
+        <>
+          {full > 3 ? (
+            <Row align="center" gap="xs">
+              <Box width="80%"><Progress label={`${meterLabel} · ${full} 条满格`} labelHidden value={100} /></Box>
+              <Text size="xs">{`×${full}`}</Text>
+            </Row>
+          ) : bars.map((value, index) => (
+            <Progress key={index} label={`${meterLabel} · 第 ${index + 1} 条`} labelHidden value={value} />
+          ))}
+          {remainder > 0 || full === 0 ? <Progress label={meterLabel} labelHidden value={partial} /> : null}
+        </>
+      )}
     </Stack>
   );
 }
 
-function Quotas({ row, metrics, label }: { row: SessionRow; metrics: Metrics; label: string }) {
+function Quotas({ row, metrics, label, classic }: { row: SessionRow; metrics: Metrics; label: string; classic: boolean }) {
   return (
     <Stack gap="xs">
       <Text size="sm" weight="semibold">{label}</Text>
-      <QuotaMeter window="primary" row={row} metrics={metrics} scope={label} />
-      <QuotaMeter window="secondary" row={row} metrics={metrics} scope={label} />
+      <QuotaMeter window="primary" row={row} metrics={metrics} scope={label} classic={classic} />
+      <QuotaMeter window="secondary" row={row} metrics={metrics} scope={label} classic={classic} />
     </Stack>
   );
 }
@@ -147,7 +182,7 @@ function Tokens({ usage, label }: { usage?: Usage | null; label: string }) {
   );
 }
 
-function Session({ row }: { row: SessionRow }) {
+function Session({ row, classic }: { row: SessionRow; classic: boolean }) {
   const turnLabel = row.running ? "当前轮" : "上一轮";
   const totalScope = row.running && row.turn ? "（不含进行中的轮次）" : "";
   const conversation = row.conversationQuotaEstimate;
@@ -160,24 +195,18 @@ function Session({ row }: { row: SessionRow }) {
   const expanded = read(expandedSessions).has(row.id);
   const title = row.title || "未命名会话";
   return (
-    <Stack gap="md">
-      <Separator />
+    <ListItem onPress={() => update(expandedSessions, (previous) => {
+      const next = new Set(previous);
+      if (next.has(row.id)) next.delete(row.id);
+      else next.add(row.id);
+      return next;
+    })}>
       <Stack gap="sm">
+        <Separator />
         <Stack gap="xs">
           <Row justify="between" align="center" gap="sm">
             <Text size="md" weight="semibold" truncate>{title}</Text>
-            <IconButton
-              icon={expanded ? "arrow-up" : "arrow-down"}
-              size="xs"
-              label={`${expanded ? "收起" : "展开"}用量详情：${title}`}
-              tooltip={expanded ? "收起用量详情" : "展开用量详情"}
-              onPress={() => update(expandedSessions, (previous) => {
-                const next = new Set(previous);
-                if (next.has(row.id)) next.delete(row.id);
-                else next.add(row.id);
-                return next;
-              })}
-            />
+            <Text size="sm">{expanded ? "↑" : "↓"}</Text>
           </Row>
           {reply ? (
             <Text muted size="xs"><Text size="xs" weight="medium">智能体：</Text>{reply}</Text>
@@ -189,8 +218,8 @@ function Session({ row }: { row: SessionRow }) {
         </Stack>
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
           <>
-            <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} />
-            {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} /> :
+            <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} classic={classic} />
+            {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} classic={classic} /> :
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
           </>
         )}
@@ -204,21 +233,37 @@ function Session({ row }: { row: SessionRow }) {
           </Stack>
         ) : null}
       </Stack>
-    </Stack>
+    </ListItem>
   );
 }
 
 export default function Panel() {
   const result = read(snapshot);
   const busy = read(refreshing);
+  const mode = result?.state === "ready" ? result.quotaBarMode : undefined;
+  const classic = mode === "classic";
+  const canStart = result?.state === "offline" || result?.state === "launcher-missing" || result?.state === "startup-failed";
   return (
     <Stack gap="md">
       <Row justify="between" gap="sm">
         <Heading>Codex 用量</Heading>
-        <IconButton icon="refresh" label="刷新" disabled={busy} onPress={() => requestRefresh()} />
+        <Row gap="xs">
+          {mode ? (
+            <IconButton icon={classic ? "activity" : "layers"} size="xs" disabled={busy}
+              label={classic ? "切换到分段进度条" : "切换到旧版进度条"}
+              onPress={() => requestRefresh(undefined, false, false, classic ? "segmented" : "classic")} />
+          ) : null}
+          <IconButton icon="refresh" label="刷新" disabled={busy} onPress={() => requestRefresh()} />
+        </Row>
       </Row>
+      {read(modeError) ? <Text tone="warning" size="xs">切换进度条显示失败</Text> : null}
       {!result ? <Text muted>正在读取工作区用量…</Text> : result.state !== "ready" ? (
-        <Text muted>{messages[result.state]}</Text>
+        <Stack gap="sm">
+          <Text muted>{messages[result.state]}</Text>
+          {canStart ? <Button disabled={busy} onPress={() => requestRefresh(0, false, true)}>
+            {read(starting) ? "正在启动…" : "启动用量后端"}
+          </Button> : null}
+        </Stack>
       ) : (
         <Stack gap="md">
           <Row justify="between" align="center" gap="sm">
@@ -226,7 +271,11 @@ export default function Panel() {
             <Badge>{result.total} 个会话</Badge>
           </Row>
           {!result.total ? <Text muted>此工作区暂无用量记录。</Text> : null}
-          {result.rows.map((row) => <Session key={row.id} row={row} />)}
+          {result.rows.length ? (
+            <List label="Codex 会话">
+              {result.rows.map((row) => <Session key={row.id} row={row} classic={classic} />)}
+            </List>
+          ) : null}
           {result.pages > 1 ? (
             <Row justify="between" gap="sm">
               <Button disabled={busy || result.page === 0} onPress={() => requestRefresh(result.page - 1)}>上一页</Button>

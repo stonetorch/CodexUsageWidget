@@ -22,11 +22,12 @@ function openDashboard(url) {
 async function run() {
   const options = parseArgs(process.argv.slice(2));
   const url = `http://127.0.0.1:${options.hookPort}/`;
-  const health = await fetch(new URL("/health", url), { signal: AbortSignal.timeout(500) })
-    .then((response) => response.ok ? response.json() : null)
-    .catch(() => null);
-  if (health?.running && health.dashboard) {
-    if (options.headless) return;
+  async function reuseBackend() {
+    const health = await fetch(new URL("/health", url), { signal: AbortSignal.timeout(500), redirect: "error" })
+      .then((response) => response.ok ? response.json() : null)
+      .catch(() => null);
+    if (!health?.running || !health.dashboard) return false;
+    if (options.headless) return true;
     if (options.dashboard) openDashboard(url);
     else {
       const activation = await fetch(new URL("/desktop", url), {
@@ -38,8 +39,9 @@ async function run() {
         openDashboard(url);
       }
     }
-    return;
+    return true;
   }
+  if (await reuseBackend()) return;
 
   // An explicit attach should retain its failure behavior when CDP is unavailable.
   if (options.attach && !options.dashboard && !options.headless) await prepareDesktop(options);
@@ -141,10 +143,16 @@ async function run() {
       },
     },
   });
-  await new Promise((resolve, reject) => {
-    hookServer.once("listening", resolve);
-    hookServer.once("error", reject);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      hookServer.once("listening", resolve);
+      hookServer.once("error", reject);
+    });
+  } catch (error) {
+    // Desktop and either plugin can start at the same time.
+    if (error.code === "EADDRINUSE" && await reuseBackend()) return;
+    throw error;
+  }
 
   ensureAppDataDirectory();
   try {

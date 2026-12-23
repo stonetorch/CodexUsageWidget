@@ -1,5 +1,6 @@
 export type WindowName = "primary" | "secondary";
 export type WindowState = "available" | "unlimited" | "unknown";
+export type QuotaBarMode = "classic" | "segmented";
 export type Estimate = { percent: number | null; source?: string; partialHistory?: boolean; excludesActive?: boolean };
 export type Quota = Partial<Record<WindowName, Estimate>>;
 export type Usage = {
@@ -28,11 +29,11 @@ export type SessionRow = Metrics & {
   failed: boolean;
 };
 export type Snapshot =
-  | { state: "no-workspace" | "unmapped-workspace" | "remote-workspace" | "offline" | "api-error" }
-  | { state: "ready"; name: string; page: number; pages: number; total: number; rows: SessionRow[] };
+  | { state: "no-workspace" | "unmapped-workspace" | "remote-workspace" | "offline" | "api-error" | "launcher-missing" | "startup-failed" }
+  | { state: "ready"; name: string; page: number; pages: number; total: number; rows: SessionRow[]; quotaBarMode?: QuotaBarMode };
 
 declare module "orca" {
   interface PluginRequests {
-    "usage.read": { input: { page: number }; output: Snapshot };
+    "usage.read": { input: { page: number; start?: boolean; quotaBarMode?: QuotaBarMode }; output: Snapshot };
   }
 }

@@ -50,7 +50,10 @@ function sendJson(response, status, data) {
 
 async function serveDashboard(request, response, dashboard, store) {
   const url = new URL(request.url, "http://127.0.0.1");
-  if (url.pathname === "/api/settings" && ["GET", "POST"].includes(request.method)) {
+  const quotaBarSetting = url.pathname === "/api/quota/bar-mode";
+  if ((url.pathname === "/api/settings" || quotaBarSetting) && ["GET", "POST"].includes(request.method)) {
+    const key = quotaBarSetting ? "quotaBarMode" : "quotaAlgorithm";
+    const values = quotaBarSetting ? ["classic", "segmented"] : ["standard", "experimental"];
     if (request.method === "POST") {
       if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
         sendJson(response, 415, { error: "expected-json" });
@@ -59,14 +62,14 @@ async function serveDashboard(request, response, dashboard, store) {
       let settings;
       try { settings = await readJson(request); }
       catch { sendJson(response, 400, { error: "invalid-json" }); return true; }
-      if (!["standard", "experimental"].includes(settings?.quotaAlgorithm) || Object.keys(settings).length !== 1) {
-        sendJson(response, 400, { error: "invalid-quota-algorithm" });
+      if (!values.includes(settings?.[key]) || Object.keys(settings).length !== 1) {
+        sendJson(response, 400, { error: quotaBarSetting ? "invalid-quota-bar-mode" : "invalid-quota-algorithm" });
         return true;
       }
-      store.updateSettings({ quotaAlgorithm: settings.quotaAlgorithm });
+      store.updateSettings({ [key]: settings[key] });
     }
     dashboard.onView();
-    sendJson(response, 200, { quotaAlgorithm: store.quotaAlgorithm });
+    sendJson(response, 200, { [key]: store[key] });
     return true;
   }
   if (request.method === "POST" && url.pathname === "/desktop" && request.headers["x-cuo-launcher"] === "1") {
@@ -111,7 +114,7 @@ async function serveDashboard(request, response, dashboard, store) {
       const titles = await dashboard.analysis.sessionTitles();
       sessions = sessions.map((session) => ({ ...session, title: titles.get(session.sessionId) ?? null }));
     }
-    sendJson(response, 200, { sessions });
+    sendJson(response, 200, { sessions, quotaBarMode: store.quotaBarMode });
     return true;
   }
   if (url.pathname === "/api/session" && url.searchParams.has("id")) {
@@ -128,7 +131,8 @@ async function serveDashboard(request, response, dashboard, store) {
       session.title = titles.get(session.sessionId) ?? previewText(preview?.first?.question, 80);
       session.preview = preview;
     }
-    sendJson(response, session ? 200 : 404, session ?? { error: "session-not-found" });
+    sendJson(response, session ? 200 : 404, session
+      ? { ...session, quotaBarMode: store.quotaBarMode } : { error: "session-not-found" });
     return true;
   }
   if (url.pathname === "/api/limits") {

@@ -47,7 +47,7 @@ Both the CDP and usage service ports bind to loopback only. For runtime status, 
 
 - The [Orca Desktop sidebar](plugins/orca/README.md) lists historical and active sessions in the current local workspace.
 - The [dsh-TUI panel](plugins/dsh-tui/README.md) shows the current Codex session and its active or previous turn.
-- Both plugins share the loopback backend. Start it by itself with `& .\dist\CodexUsageWidget.exe --headless`.
+- Both plugins share the loopback backend. Run the updated EXE once to register its location, then use the start button in either plugin's sidebar when the backend is offline. You can also start the backend manually with `& .\dist\CodexUsageWidget.exe --headless`.
 
 See [session lineage](doc/codex-lineage.md) and [session resolution](doc/session-resolver.md) for fork, subagent, and side-conversation coverage (Chinese).
 

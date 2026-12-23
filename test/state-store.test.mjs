@@ -12,13 +12,14 @@ try {
     assert.equal(new StateStore(file).quotaAlgorithm, "standard");
   }
   const store = new StateStore(file);
+  assert.equal(store.quotaBarMode, "segmented");
   assert.equal(store.snapshot().settings.sidebar, false);
   assert.equal(store.snapshot().settings.turnBadges, false);
-  store.updateSettings({ sidebar: true, turnBadges: true, budgets: { primary: 2, secondary: 10 } });
+  store.updateSettings({ sidebar: true, turnBadges: true, budgets: { primary: 2, secondary: 10 }, quotaBarMode: "classic" });
   const reopened = new StateStore(file);
   assert.deepEqual(reopened.snapshot().settings, {
     sidebar: true, turnBadges: true, budgets: { primary: 2, secondary: 10 }, calibrationResetAt: null,
-    quotaAlgorithm: "standard",
+    quotaAlgorithm: "standard", quotaBarMode: "classic",
   });
   reopened.updateSettings({ quotaAlgorithm: "experimental" });
   assert.equal(reopened.snapshot().settings.sidebar, true);
@@ -28,6 +29,7 @@ try {
   reopened.clearCalibrationEvidence("2026-09-28T12:00:00.000Z");
   const reset = new StateStore(file).snapshot();
   assert.equal(reset.settings.quotaAlgorithm, "experimental");
+  assert.equal(reset.settings.quotaBarMode, "classic");
   assert.equal(reset.settings.calibrationResetAt, "2026-09-28T12:00:00.000Z");
   assert.deepEqual(reset.sessions, {});
   const metrics = (completedAt, total) => ({ accountingVersion: 2, usageSource: 'turn-ledger',

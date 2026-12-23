@@ -8,15 +8,22 @@ const workspace = { id: "ws", name: "项目", path: cwd, hostId: "local", kind: 
 
 test("scopes lookup, matches only exact Orca IDs, and returns active and last-turn usage", async () => {
   const urls: URL[] = [];
+  let quotaBarMode = "segmented";
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     urls.push(url);
     assert.equal(url.origin, "http://127.0.0.1:47839");
     assert.equal(init?.redirect, "error");
+    if (url.pathname === "/api/quota/bar-mode") {
+      assert.equal(init?.method, "POST");
+      assert.deepEqual(JSON.parse(String(init?.body)), { quotaBarMode: "classic" });
+      quotaBarMode = "classic";
+      return Response.json({ quotaBarMode });
+    }
     if (url.pathname === "/api/sessions") {
       assert.equal(url.searchParams.get("cwd"), cwd);
-      return Response.json({ sessions: [
+      return Response.json({ quotaBarMode, sessions: [
         { sessionId: "history", cwd },
         { sessionId: "active", cwd: "c:/dev/orca & codex/sub", running: true },
         { sessionId: "similar", cwd: cwd + "-other" },
@@ -54,9 +61,10 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
   } });
   const worker = await mountWorker(main, { host });
   try {
-    const result = await worker.request("usage.read", { page: 0 });
+    const result = await worker.request("usage.read", { page: 0, quotaBarMode: "classic" });
     assert.equal(result.state, "ready");
     if (result.state !== "ready") throw new Error("Expected ready");
+    assert.equal(result.quotaBarMode, "classic");
     assert.deepEqual(result.rows.map((row) => [row.id, row.running, row.linked, row.turn?.usageSummary?.totalTokens]), [
       ["active", true, true, 3], ["history", false, false, 2],
     ]);
@@ -64,7 +72,7 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
     assert.deepEqual(result.rows.map(({ title, reply }) => [title, reply]), [
       ["首条提示词", "中间轮次的回复"], ["索引标题", "最新回复"],
     ]);
-    assert.equal(urls.length, 3);
+    assert.equal(urls.length, 4);
     assert.deepEqual(worker.refusals, []);
   } finally {
     globalThis.fetch = original;

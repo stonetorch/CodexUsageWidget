@@ -1,5 +1,6 @@
 import type { OrcaWorkerApi } from "orca/worker";
-import type { Metrics, SessionRow, Snapshot } from "./protocol";
+import type { Metrics, QuotaBarMode, SessionRow, Snapshot } from "./protocol";
+import { startBackend } from "./backend-start.mjs";
 
 const BACKEND = "http://127.0.0.1:47839";
 const PAGE_SIZE = 8;
@@ -68,7 +69,9 @@ function inWorkspace(cwd: unknown, root: string): boolean {
   return !!base && (path === base || path.startsWith(base.endsWith("/") ? base : base + "/"));
 }
 
-async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal): Promise<Snapshot> {
+async function readUsage(
+  orca: OrcaWorkerApi, page: number, signal: AbortSignal, start: boolean, quotaBarMode?: QuotaBarMode,
+): Promise<Snapshot> {
   const context = await orca.host.call("workspace.readContext");
   if (!context) return { state: "no-workspace" };
   if (!context.workspaceId) return { state: "unmapped-workspace" };
@@ -77,6 +80,24 @@ async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal)
   const workspace = workspaces.find(({ id }) => id === context.workspaceId);
   if (!workspace?.path) return { state: "unmapped-workspace" };
   if (workspace.hostId !== "local" && workspace.hostId !== null) return { state: "remote-workspace" };
+
+  if (start) {
+    signal.throwIfAborted();
+    const status = await startBackend();
+    if (status === "missing") return { state: "launcher-missing" };
+    if (status === "failed") return { state: "startup-failed" };
+  }
+
+  if (quotaBarMode === "classic" || quotaBarMode === "segmented") {
+    const response = await fetch(new URL("/api/quota/bar-mode", BACKEND), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ quotaBarMode }),
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    }).catch(() => { throw new BackendUnavailable(); });
+    if (!response.ok) throw new ApiError("HTTP " + response.status);
+  }
 
   const [payload, agents] = await Promise.all([
     get("/api/sessions", { cwd: workspace.path }, signal),
@@ -125,13 +146,17 @@ async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal)
       failed: detail === null,
     };
   }));
-  return { state: "ready", name: workspace.name, page: index, pages, total: sorted.length, rows };
+  const mode = payload.quotaBarMode;
+  return {
+    state: "ready", name: workspace.name, page: index, pages, total: sorted.length, rows,
+    ...(mode === "classic" || mode === "segmented" ? { quotaBarMode: mode } : {}),
+  };
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle("usage.read", async (input, { signal }) => {
     try {
-      return await readUsage(orca, input?.page, signal);
+      return await readUsage(orca, input?.page, signal, input?.start === true, input?.quotaBarMode);
     } catch (error) {
       return { state: error instanceof BackendUnavailable ? "offline" : "api-error" };
     }

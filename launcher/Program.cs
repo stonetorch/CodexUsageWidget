@@ -40,6 +40,7 @@ internal static class Program
             var node = Path.Combine(root, "node.exe");
             var script = Path.Combine(root, "src", args.Contains("--hook-client") ? "hook-client.mjs" : "main.mjs");
             var hook = args.Contains("--hook-client");
+            if (!hook && !args.Contains("--headless")) RememberLauncher(root);
             var start = new ProcessStartInfo(node) { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true };
             start.ArgumentList.Add(script);
             foreach (var arg in args.Where(arg => arg != "--hook-client")) start.ArgumentList.Add(arg);
@@ -83,6 +84,20 @@ internal static class Program
             catch { /* The launcher has no usable log directory. */ }
             return 1;
         }
+    }
+
+    private static void RememberLauncher(string root)
+    {
+        if (Environment.ProcessPath is not string executable) return;
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(root)!, "launcher-path.txt");
+            var temporary = path + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(temporary, executable);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (IOException error) { Note($"Could not register launcher: {error.Message}"); }
+        catch (UnauthorizedAccessException error) { Note($"Could not register launcher: {error.Message}"); }
     }
 
     private static void Unpack(string root)

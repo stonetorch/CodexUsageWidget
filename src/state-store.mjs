@@ -5,6 +5,7 @@ import { forkHistorySource } from "./usage-lineage.mjs";
 
 export const DEFAULT_SETTINGS = Object.freeze({
   quotaAlgorithm: "standard",
+  quotaBarMode: "segmented",
   sidebar: false,
   turnBadges: false,
   budgets: { primary: 1, secondary: 5 },
@@ -62,6 +63,10 @@ export class StateStore extends EventTarget {
     return this.state.settings.quotaAlgorithm;
   }
 
+  get quotaBarMode() {
+    return this.state.settings.quotaBarMode;
+  }
+
   setActiveTurn(sessionId, turn) {
     const previous = this.activeTurns.get(sessionId);
     if (JSON.stringify(previous) === JSON.stringify(turn)) return;
@@ -84,6 +89,8 @@ export class StateStore extends EventTarget {
     this.state.settings = {
       quotaAlgorithm: ["standard", "experimental"].includes(input.quotaAlgorithm)
         ? input.quotaAlgorithm : settings.quotaAlgorithm,
+      quotaBarMode: ["classic", "segmented"].includes(input.quotaBarMode)
+        ? input.quotaBarMode : settings.quotaBarMode,
       sidebar: input.sidebar === undefined ? settings.sidebar : input.sidebar === true,
       turnBadges: input.turnBadges === undefined ? settings.turnBadges : input.turnBadges === true,
       calibrationResetAt: settings.calibrationResetAt || null,
@@ -198,6 +205,7 @@ export class StateStore extends EventTarget {
           ...structuredClone(DEFAULT_SETTINGS),
           ...saved.settings,
           quotaAlgorithm: saved.settings?.quotaAlgorithm === "experimental" ? "experimental" : "standard",
+          quotaBarMode: saved.settings?.quotaBarMode === "classic" ? "classic" : "segmented",
           budgets: { ...DEFAULT_SETTINGS.budgets, ...saved.settings?.budgets },
         },
       };

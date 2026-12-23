@@ -47,7 +47,7 @@ CDP 与用量服务端口都只监听本机回环地址。后台可访问 `GET h
 
 - [Orca Desktop 侧栏](plugins/orca/README.md)按当前本地工作区列出历史和活跃会话。
 - [dsh-TUI 侧栏](plugins/dsh-tui/README.md)显示当前 Codex 会话和当前或上一轮的用量。
-- 两个插件都能复用已有本地后端。只启动后端时可用 `& .\dist\CodexUsageWidget.exe --headless`。
+- 两个插件都能复用已有本地后端。直接运行一次新版 EXE 登记位置后，后端离线时可在插件侧栏点击「启动用量后端」。也可用 `& .\dist\CodexUsageWidget.exe --headless` 手动启动后端。
 
 [会话关系](doc/codex-lineage.md)和[会话定位规则](doc/session-resolver.md)说明怎样处理 fork、子代理和侧边对话，以及现有日志能恢复的范围。
 

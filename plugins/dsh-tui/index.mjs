@@ -1,4 +1,5 @@
-import { discoverSessionId, displayRows, requestUsage, sessionIdOf, statusSummary } from "./usage.mjs";
+import { discoverSessionId, displayRows, requestUsage, sessionIdOf, setQuotaBarMode, statusSummary } from "./usage.mjs";
+import { startBackend } from "./backend-start.mjs";
 
 export const name = "codex-usage-panel";
 export const inject = ["tuiPanels", "tuiStatus"];
@@ -42,37 +43,90 @@ function UsageStatus({ React, ui, openDetails }) {
 }
 
 function SessionUsage({ React, ui, host, sessionId, width }) {
-  const { createElement: h, useEffect, useState } = React;
+  const { createElement: h, useEffect, useRef, useState } = React;
   const clock = ui.useAnimationTime(REFRESH_MS);
   const [result, setResult] = useState(null);
   const [expanded, setExpanded] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState(null);
+  const [refresh, setRefresh] = useState(0);
+  const [switching, setSwitching] = useState(false);
+  const [modeError, setModeError] = useState(false);
+  const startup = useRef(null);
   const toggleDetails = () => setExpanded((value) => !value);
 
+  useEffect(() => () => startup.current?.abort(), []);
+
+  async function wakeBackend() {
+    if (startup.current) return;
+    const controller = new AbortController();
+    startup.current = controller;
+    setStarting(true);
+    setStartError(null);
+    const status = await startBackend().catch(() => "failed");
+    if (controller.signal.aborted) return;
+    startup.current = null;
+    setStarting(false);
+    if (status === "ready") setRefresh((value) => value + 1);
+    else setStartError(status === "missing"
+      ? "找不到启动器。请先运行一次 CodexUsageWidget.exe，或设置 CODEX_USAGE_WIDGET_EXE。"
+      : "用量后端启动失败。请检查 launcher.log 后重试。");
+  }
+
   useEffect(() => {
+    if (switching) return;
     const controller = new AbortController();
     void requestUsage(sessionId, controller.signal).then((value) => {
       if (!controller.signal.aborted) setResult(value);
     });
     return () => controller.abort();
-  }, [sessionId, clock]);
+  }, [sessionId, clock, refresh, switching]);
 
   const session = result?.session;
+  const mode = session?.quotaBarMode;
   const hasDetails = Boolean(session);
+  const canStart = result?.offline === true;
+  async function switchMode() {
+    if (switching || (mode !== "classic" && mode !== "segmented")) return;
+    const next = mode === "classic" ? "segmented" : "classic";
+    setSwitching(true);
+    setModeError(false);
+    const saved = await setQuotaBarMode(next);
+    if (saved) setResult((previous) => previous?.session
+      ? { session: { ...previous.session, quotaBarMode: next } } : previous);
+    else setModeError(true);
+    setSwitching(false);
+  }
   useEffect(() => {
-    if (!hasDetails) return;
+    if (!hasDetails && !canStart) return;
     return host.onKey((event) => {
-      if (event.input !== "d" || event.key.ctrl || event.key.meta || event.key.super) return;
-      event.preventDefault();
-      setExpanded((value) => !value);
+      if (event.key.ctrl || event.key.meta || event.key.super) return;
+      if (event.input === "d" && hasDetails) {
+        event.preventDefault();
+        setExpanded((value) => !value);
+      } else if (event.input === "m" && mode) {
+        event.preventDefault();
+        void switchMode();
+      } else if (event.input === "s" && canStart) {
+        event.preventDefault();
+        void wakeBackend();
+      }
     });
-  }, [host, hasDetails]);
+  }, [host, hasDetails, canStart, mode, switching]);
 
-  const rows = session ? displayRows(session, expanded, width) : [result?.message ?? "正在读取会话用量…"];
+  const rows = session ? displayRows(session, expanded, width)
+    : [(canStart && startError) || result?.message || "正在读取会话用量…"];
   return h(ui.Box, { flexDirection: "column", width },
+    mode && h(ui.Box, { justifyContent: "flex-end", flexShrink: 0 },
+      h(ui.Box, { onClick: switchMode },
+        h(ui.Text, { color: "cyan", dimColor: switching }, mode === "classic" ? "▬" : "▤"))),
+    modeError && h(ui.Text, { color: "ansi:yellow" }, "切换进度条显示失败"),
     ...rows.map((line, index) => h(ui.Box, { key: index, flexShrink: 0 },
       h(ui.Text, { wrap: "wrap" }, line))),
     hasDetails && h(ui.Box, { onClick: toggleDetails },
       h(ui.Text, { color: "cyan" }, expanded ? "收起详情 [d]" : "展开详情 [d]")),
+    canStart && h(ui.Box, { onClick: wakeBackend },
+      h(ui.Text, { color: "cyan" }, starting ? "正在启动…" : "启动用量后端 [s]")),
   );
 }
 

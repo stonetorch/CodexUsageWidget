@@ -28,12 +28,13 @@ export async function requestUsage(sessionId, signal, fetchSession = fetch) {
   if (!sessionIdOf({ sessionId })) return { message: "等待 Codex 会话" };
   const url = new URL(ENDPOINT);
   url.search = new URLSearchParams({ id: sessionId, recover: "1" });
+  const response = await fetchSession(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+    redirect: "error",
+    cache: "no-store",
+  }).catch(() => null);
+  if (!response) return { offline: true, message: "用量服务暂不可用" };
   try {
-    const response = await fetchSession(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-      redirect: "error",
-      cache: "no-store",
-    });
     if (response.status === 404) {
       const error = await response.json().catch(() => null);
       if (error?.error === "session-not-found") return { message: "当前会话暂无用量记录" };
@@ -45,7 +46,7 @@ export async function requestUsage(sessionId, signal, fetchSession = fetch) {
     }
     return { session };
   } catch {
-    return { message: "用量服务暂不可用" };
+    return { message: "用量服务返回了无效会话数据" };
   }
 }
 
@@ -62,31 +63,47 @@ function quotaText(estimate, status, compact = false) {
   return `${amount}%${estimate.partialHistory ? (compact ? "*" : "（部分）") : ""}`;
 }
 
-function quotaBar(estimate, status) {
-  const percent = estimate?.percent;
-  if (status === "unlimited" || !Number.isFinite(percent) || percent < 0) return "";
-  const level = Math.min(8, Math.ceil(percent * 8 / 100));
-  return ` ${"·▁▂▃▄▅▆▇█"[level]}`;
+export async function setQuotaBarMode(quotaBarMode, fetchSettings = fetch) {
+  const response = await fetchSettings(new URL("/api/quota/bar-mode", ENDPOINT), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ quotaBarMode }),
+    redirect: "error",
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => null);
+  return response?.ok && (await response.json().catch(() => null))?.quotaBarMode === quotaBarMode;
 }
 
-function cellWidth(text) {
-  // These rows use ASCII, single-cell quota symbols, and full-width Chinese text.
-  return text.length + (text.match(/[\p{Script=Han}（）]/gu)?.length ?? 0);
+function quotaBars(percent, columns) {
+  const full = Math.floor(percent / 20);
+  const remainder = percent % 20;
+  const multiplier = ` ×${full}`;
+  const compressedWidth = Math.max(1, Math.min(Math.floor(columns * 0.8), columns - multiplier.length));
+  const bars = full > 3
+    ? ["█".repeat(compressedWidth) + multiplier]
+    : Array(full).fill("█".repeat(columns));
+  if (remainder > 0 || full === 0) {
+    const eighths = Math.min(columns * 8 - 1, Math.ceil(remainder / 20 * columns * 8));
+    const filled = Math.floor(eighths / 8);
+    const edge = " ▏▎▍▌▋▊▉"[eighths % 8].trim();
+    bars.push("█".repeat(filled) + edge + "░".repeat(columns - filled - edge.length));
+  }
+  return bars;
 }
 
-function quotaRows(label, estimate, windows, columns) {
-  const [primary, secondary] = ["primary", "secondary"].map((window, index) => {
+function quotaRows(label, estimate, windows, columns, classic) {
+  return [label, ...["primary", "secondary"].flatMap((window, index) => {
     const value = estimate?.[window];
     const status = windows?.[window];
-    return `${index === 0 ? "5h" : "1w"} ${quotaText(value, status)}${quotaBar(value, status)}`;
-  });
-  const first = `${label} ${primary}`;
-  const combined = `${first} · ${secondary}`;
-  if (cellWidth(combined) <= columns) return [combined];
-  if (cellWidth(first) <= columns && cellWidth(`  ${secondary}`) <= columns) {
-    return [first, `  ${secondary}`];
-  }
-  return [label, primary, secondary];
+    const row = `${index === 0 ? "5h" : "1w"} ${quotaText(value, status)}`;
+    const percent = value?.percent;
+    if (status === "unlimited" || !Number.isFinite(percent) || percent < 0) return [row];
+    if (classic) {
+      const level = Math.min(8, Math.ceil(percent * 8 / 100));
+      return [`${row} ${"·▁▂▃▄▅▆▇█"[level]}`];
+    }
+    return [row, ...quotaBars(percent, columns)];
+  })];
 }
 
 function total(summary) {
@@ -118,9 +135,10 @@ export function displayRows(session, expanded, columns) {
   const { turn, conversation, excluded, partiallyExcluded } = quotaSummary(session);
   const turnLabel = session.activeTurn ? "当前轮" : "上一轮";
   const quotaLabel = excluded ? "已完成轮合计" : "会话合计";
+  const classic = session.quotaBarMode === "classic";
   const rows = [
-    ...quotaRows(`${quotaLabel}${partiallyExcluded ? "†" : ""}`, conversation, session.quotaWindows, columns),
-    ...quotaRows(turnLabel, turn?.quotaEstimate, session.quotaWindows, columns),
+    ...quotaRows(`${quotaLabel}${partiallyExcluded ? "†" : ""}`, conversation, session.quotaWindows, columns, classic),
+    ...quotaRows(turnLabel, turn?.quotaEstimate, session.quotaWindows, columns, classic),
   ];
   if (partiallyExcluded) rows.push("† 部分窗口尚未计入当前轮");
   if (expanded) {
