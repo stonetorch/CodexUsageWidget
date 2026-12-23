@@ -1,6 +1,6 @@
 export type WindowName = "primary" | "secondary";
 export type WindowState = "available" | "unlimited" | "unknown";
-export type Estimate = { percent: number | null; partialHistory?: boolean };
+export type Estimate = { percent: number | null; source?: string; partialHistory?: boolean };
 export type Quota = Partial<Record<WindowName, Estimate>>;
 export type Usage = {
   inputTokens?: number;

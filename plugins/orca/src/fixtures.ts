@@ -12,12 +12,15 @@ export const example = {
       running: true, failed: false, windows: { primary: "unlimited", secondary: "available" },
       usageSummary: { totalTokens: 2000, cachedInputTokens: 1000 },
       quotaEstimate: { primary: { percent: 35 }, secondary: { percent: 2.75 } },
-      turn: { quotaEstimate: { secondary: { percent: 0.5 } }, usageSummary: { totalTokens: 300 } },
+      turn: {
+        quotaEstimate: { secondary: { percent: 0.509, source: "observed-lower-bound" } },
+        usageSummary: { totalTokens: 300 },
+      },
     },
     {
       id: "history", title: null, model: null, updatedAt: null, linked: false, running: false,
       failed: false, windows: { primary: "unknown", secondary: "available" },
-      turn: { quotaEstimate: { secondary: { percent: 1.2 } } },
+      turn: { quotaEstimate: { primary: { percent: 3.4, partialHistory: true }, secondary: { percent: 1.2 } } },
     },
   ],
 } satisfies Snapshot;

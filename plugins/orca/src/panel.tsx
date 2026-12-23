@@ -67,11 +67,14 @@ export function setup(ctx: PanelContext): () => void {
 function quota(window: WindowName, row: SessionRow, metrics: Metrics | null): string {
   const state = row.windows[window];
   if (state === "unlimited") return window === "primary" ? "无 5h 窗口" : "不限额";
-  if (state !== "available") return "窗口未知";
   const estimate = metrics?.quotaEstimate?.[window];
   const value = estimate?.percent;
-  if (typeof value !== "number" || !Number.isFinite(value)) return "待估算";
-  return `≈${percent.format(value)}%${estimate.partialHistory ? "（已记录轮次）" : ""}`;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return state === "available" ? "待估算" : "窗口未知";
+  }
+  const lowerBound = estimate?.source === "observed-lower-bound";
+  const displayed = lowerBound ? Math.floor(value * 100) / 100 : value;
+  return `${lowerBound ? "≥" : "≈"}${percent.format(displayed)}%${estimate?.partialHistory ? "（已记录轮次）" : ""}`;
 }
 
 function Quotas({ row, metrics, label }: { row: SessionRow; metrics: Metrics | null; label: string }) {
@@ -100,6 +103,7 @@ function Tokens({ usage, label }: { usage?: Usage | null; label: string }) {
 
 function Session({ row }: { row: SessionRow }) {
   const turnLabel = row.running ? "正在运行" : "上一轮";
+  const totalScope = row.running && row.turn ? "（不含进行中的轮次）" : "";
   const when = row.updatedAt == null ? NaN : new Date(row.updatedAt).getTime();
   const metadata = [row.model, Number.isFinite(when) ? timestamp.format(when) : null].filter(Boolean).join(" · ");
   return (
@@ -113,13 +117,13 @@ function Session({ row }: { row: SessionRow }) {
         {metadata ? <Text muted size="xs">{metadata}</Text> : null}
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
           <Stack gap="sm">
-            <Quotas row={row} metrics={row} label="会话合计" />
+            <Quotas row={row} metrics={row} label={`会话合计${totalScope}`} />
             {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} /> :
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
             <Collapsible title="用量详情">
               <Stack gap="sm">
                 {row.title ? <Text muted size="xs">会话 ID {row.id}</Text> : null}
-                <Tokens usage={row.usageSummary} label="会话用量" />
+                <Tokens usage={row.usageSummary} label={`会话用量${totalScope}`} />
                 {row.turn ? <Tokens usage={row.turn.usageSummary} label={turnLabel} /> : null}
               </Stack>
             </Collapsible>
