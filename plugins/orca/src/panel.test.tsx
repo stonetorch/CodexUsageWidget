@@ -1,4 +1,5 @@
 import { assert, mockHost, mount, test } from "orca/testing";
+import type { QuotaBarMode } from "./protocol";
 import { example } from "./fixtures";
 import * as panel from "./panel";
 
@@ -20,7 +21,7 @@ test("starts the backend only when the offline button is pressed", async () => {
 });
 
 test("shows quota bounds, history with an unknown window, and the active turn's separate scope", async () => {
-  const host = mockHost({ capabilities: ["workspace:read"], requests: { "usage.read": () => example } });
+  const host = mockHost({ capabilities: ["workspace:read"], requests: { "usage.read": () => ({ ...example, quotaBarMode: "segmented" }) } });
   const view = await mount(panel, { host });
   try {
     const tree = JSON.stringify(view.tree());
@@ -73,16 +74,28 @@ test("shows quota bounds, history with an unknown window, and the active turn's 
 });
 
 test("switches all session meters from the sidebar header and uses the mode returned by the backend", async () => {
-  const host = mockHost({ requests: { "usage.read": (input: { quotaBarMode?: "classic" | "segmented" }) => ({
-    ...example, quotaBarMode: input.quotaBarMode ?? "segmented",
+  const host = mockHost({ requests: { "usage.read": (input: { quotaBarMode?: QuotaBarMode }) => ({
+    ...example, quotaBarMode: input.quotaBarMode ?? "horizontal",
   }) } });
   const view = await mount(panel, { host });
   try {
+    const progress = () => view.findAll({ type: "Progress" }).map(({ props }) => Number(Number(props.value).toFixed(10)));
+    const horizontal = [
+      13.75,
+      2.545,
+      100, 100, 100, 100, 100,
+      100, 42,
+      17,
+    ];
+    assert.deepEqual(progress(), horizontal);
+    assert.ok(view.findAll({ type: "Box" }).every(({ props }) => props.width === "20%"));
     await view.press({ type: "IconButton", label: "切换到旧版进度条" });
     assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [2.75, 0.5, 100, 3.4, 0]);
     assert.equal(view.find({ type: "Text", text: "×6" }), null);
     await view.press({ type: "IconButton", label: "切换到分段进度条" });
     assert.ok(view.find({ type: "Text", text: "×6" }));
+    await view.press({ type: "IconButton", label: "切换到横向五段进度条" });
+    assert.deepEqual(progress(), horizontal);
   } finally {
     await view.unmount();
   }

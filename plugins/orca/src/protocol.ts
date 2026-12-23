@@ -1,6 +1,11 @@
 export type WindowName = "primary" | "secondary";
 export type WindowState = "available" | "unlimited" | "unknown";
-export type QuotaBarMode = "classic" | "segmented";
+export const QUOTA_BAR_MODES = ["classic", "segmented", "horizontal"] as const;
+export type QuotaBarMode = typeof QUOTA_BAR_MODES[number];
+
+export function isQuotaBarMode(value: unknown): value is QuotaBarMode {
+  return QUOTA_BAR_MODES.some((mode) => mode === value);
+}
 export type Estimate = { percent: number | null; source?: string; partialHistory?: boolean; excludesActive?: boolean };
 export type Quota = Partial<Record<WindowName, Estimate>>;
 export type Usage = {

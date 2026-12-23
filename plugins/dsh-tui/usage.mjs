@@ -74,6 +74,29 @@ export async function setQuotaBarMode(quotaBarMode, fetchSettings = fetch) {
   return response?.ok && (await response.json().catch(() => null))?.quotaBarMode === quotaBarMode;
 }
 
+function meterCells(eighths, columns) {
+  const filled = Math.floor(eighths / 8);
+  const edge = " ▏▎▍▌▋▊▉"[eighths % 8].trim();
+  return "█".repeat(filled) + edge + "░".repeat(columns - filled - edge.length);
+}
+
+function horizontalQuotaBars(percent, columns) {
+  const gap = columns >= 9 ? " " : "";
+  const cells = columns - 4 * gap.length;
+  const rowCount = Math.ceil(percent / 100);
+  const visibleRows = Math.min(rowCount, 100);
+  const bars = Array.from({ length: visibleRows }, (_, row) => {
+    const remaining = Math.min(100, percent - row * 100);
+    return Array.from({ length: Math.ceil(remaining / 20) }, (_, index) => {
+      const width = Math.floor((index + 1) * cells / 5) - Math.floor(index * cells / 5);
+      const fraction = Math.min(1, (remaining - index * 20) / 20);
+      return meterCells(Math.ceil(fraction * width * 8), width);
+    }).join(gap);
+  });
+  if (rowCount > visibleRows) bars.push(`…另有 ${rowCount - visibleRows} 行`);
+  return bars;
+}
+
 function quotaBars(percent, columns) {
   const full = Math.floor(percent / 20);
   const remainder = percent % 20;
@@ -84,24 +107,23 @@ function quotaBars(percent, columns) {
     : Array(full).fill("█".repeat(columns));
   if (remainder > 0 || full === 0) {
     const eighths = Math.min(columns * 8 - 1, Math.ceil(remainder / 20 * columns * 8));
-    const filled = Math.floor(eighths / 8);
-    const edge = " ▏▎▍▌▋▊▉"[eighths % 8].trim();
-    bars.push("█".repeat(filled) + edge + "░".repeat(columns - filled - edge.length));
+    bars.push(meterCells(eighths, columns));
   }
   return bars;
 }
 
-function quotaRows(label, estimate, windows, columns, classic) {
+function quotaRows(label, estimate, windows, columns, mode) {
   return [label, ...["primary", "secondary"].flatMap((window, index) => {
     const value = estimate?.[window];
     const status = windows?.[window];
     const row = `${index === 0 ? "5h" : "1w"} ${quotaText(value, status)}`;
     const percent = value?.percent;
     if (status === "unlimited" || !Number.isFinite(percent) || percent < 0) return [row];
-    if (classic) {
+    if (mode === "classic") {
       const level = Math.min(8, Math.ceil(percent * 8 / 100));
       return [`${row} ${"·▁▂▃▄▅▆▇█"[level]}`];
     }
+    if (mode === "horizontal") return [row, ...horizontalQuotaBars(percent, columns)];
     return [row, ...quotaBars(percent, columns)];
   })];
 }
@@ -135,10 +157,10 @@ export function displayRows(session, expanded, columns) {
   const { turn, conversation, excluded, partiallyExcluded } = quotaSummary(session);
   const turnLabel = session.activeTurn ? "当前轮" : "上一轮";
   const quotaLabel = excluded ? "已完成轮合计" : "会话合计";
-  const classic = session.quotaBarMode === "classic";
+  const mode = session.quotaBarMode;
   const rows = [
-    ...quotaRows(`${quotaLabel}${partiallyExcluded ? "†" : ""}`, conversation, session.quotaWindows, columns, classic),
-    ...quotaRows(turnLabel, turn?.quotaEstimate, session.quotaWindows, columns, classic),
+    ...quotaRows(`${quotaLabel}${partiallyExcluded ? "†" : ""}`, conversation, session.quotaWindows, columns, mode),
+    ...quotaRows(turnLabel, turn?.quotaEstimate, session.quotaWindows, columns, mode),
   ];
   if (partiallyExcluded) rows.push("† 部分窗口尚未计入当前轮");
   if (expanded) {

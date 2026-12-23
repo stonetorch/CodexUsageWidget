@@ -6,7 +6,7 @@ export const example = {
   total: 3,
   page: 0,
   pages: 1,
-  quotaBarMode: "segmented",
+  quotaBarMode: "horizontal",
   rows: [
     {
       id: "active", title: "为侧栏编写测试", reply: "已验证会话摘要和配额。", model: "gpt-6.1-sol",

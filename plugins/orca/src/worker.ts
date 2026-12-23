@@ -1,5 +1,5 @@
 import type { OrcaWorkerApi } from "orca/worker";
-import type { Metrics, QuotaBarMode, SessionRow, Snapshot } from "./protocol";
+import { isQuotaBarMode, type Metrics, type QuotaBarMode, type SessionRow, type Snapshot } from "./protocol";
 import { startBackend } from "./backend-start.mjs";
 
 const BACKEND = "http://127.0.0.1:47839";
@@ -88,7 +88,7 @@ async function readUsage(
     if (status === "failed") return { state: "startup-failed" };
   }
 
-  if (quotaBarMode === "classic" || quotaBarMode === "segmented") {
+  if (isQuotaBarMode(quotaBarMode)) {
     const response = await fetch(new URL("/api/quota/bar-mode", BACKEND), {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -149,7 +149,7 @@ async function readUsage(
   const mode = payload.quotaBarMode;
   return {
     state: "ready", name: workspace.name, page: index, pages, total: sorted.length, rows,
-    ...(mode === "classic" || mode === "segmented" ? { quotaBarMode: mode } : {}),
+    ...(isQuotaBarMode(mode) ? { quotaBarMode: mode } : {}),
   };
 }
 

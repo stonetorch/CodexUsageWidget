@@ -142,6 +142,26 @@ test("keeps the 5h and 1w rows separate even on wide panels and compresses only 
   ]);
 });
 
+test("shows only used 20% segments and wraps after five", () => {
+  const horizontal = {
+    ...session,
+    quotaBarMode: "horizontal",
+    quotaWindows: { primary: "available", secondary: "available" },
+    conversationQuotaEstimate: {
+      primary: { percent: 45 },
+      secondary: { percent: 125 },
+    },
+  };
+  assert.deepEqual(displayRows(horizontal, false, 14).slice(1, 6), [
+    "5h ≈45%", "██ ██ ▌░", "1w ≈125%", "██ ██ ██ ██ ██", "██ ▌░",
+  ]);
+  assert.equal(displayRows(horizontal, false, 5)[2], "██▎");
+  horizontal.conversationQuotaEstimate = { primary: { percent: 20 }, secondary: { percent: 0 } };
+  assert.deepEqual(displayRows(horizontal, false, 14).slice(1, 5), [
+    "5h ≈20%", "██", "1w ≈0%", "当前轮",
+  ]);
+});
+
 test("posts the shared mode explicitly and accepts only a matching response", async () => {
   assert.equal(await setQuotaBarMode("classic", async (url, options) => {
     assert.equal(url.href, "http://127.0.0.1:47839/api/quota/bar-mode");

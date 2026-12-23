@@ -5,6 +5,8 @@ export const name = "codex-usage-panel";
 export const inject = ["tuiPanels", "tuiStatus"];
 
 const REFRESH_MS = 5000;
+const BAR_MODES = ["horizontal", "classic", "segmented"];
+const BAR_ICONS = { horizontal: "▥", classic: "▬", segmented: "▤" };
 
 function UsageStatus({ React, ui, openDetails }) {
   const { createElement: h, useEffect, useState } = React;
@@ -84,11 +86,12 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
 
   const session = result?.session;
   const mode = session?.quotaBarMode;
+  const modeIndex = BAR_MODES.indexOf(mode);
   const hasDetails = Boolean(session);
   const canStart = result?.offline === true;
   async function switchMode() {
-    if (switching || (mode !== "classic" && mode !== "segmented")) return;
-    const next = mode === "classic" ? "segmented" : "classic";
+    if (switching || modeIndex < 0) return;
+    const next = BAR_MODES[(modeIndex + 1) % BAR_MODES.length];
     setSwitching(true);
     setModeError(false);
     const saved = await setQuotaBarMode(next);
@@ -119,7 +122,7 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
   return h(ui.Box, { flexDirection: "column", width },
     mode && h(ui.Box, { justifyContent: "flex-end", flexShrink: 0 },
       h(ui.Box, { onClick: switchMode },
-        h(ui.Text, { color: "cyan", dimColor: switching }, mode === "classic" ? "▬" : "▤"))),
+        h(ui.Text, { color: "cyan", dimColor: switching }, BAR_ICONS[mode]))),
     modeError && h(ui.Text, { color: "ansi:yellow" }, "切换进度条显示失败"),
     ...rows.map((line, index) => h(ui.Box, { key: index, flexShrink: 0 },
       h(ui.Text, { wrap: "wrap" }, line))),

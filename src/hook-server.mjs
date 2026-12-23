@@ -1,6 +1,7 @@
 import http from "node:http";
 import { dashboardHtml, dashboardScript } from "./usage-dashboard.mjs";
 import { parseTranscriptFile, previewText } from "./transcript.mjs";
+import { QUOTA_BAR_MODES } from "./state-store.mjs";
 
 function readJson(request) {
   return new Promise((resolve, reject) => {
@@ -53,7 +54,7 @@ async function serveDashboard(request, response, dashboard, store) {
   const quotaBarSetting = url.pathname === "/api/quota/bar-mode";
   if ((url.pathname === "/api/settings" || quotaBarSetting) && ["GET", "POST"].includes(request.method)) {
     const key = quotaBarSetting ? "quotaBarMode" : "quotaAlgorithm";
-    const values = quotaBarSetting ? ["classic", "segmented"] : ["standard", "experimental"];
+    const values = quotaBarSetting ? QUOTA_BAR_MODES : ["standard", "experimental"];
     if (request.method === "POST") {
       if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
         sendJson(response, 415, { error: "expected-json" });

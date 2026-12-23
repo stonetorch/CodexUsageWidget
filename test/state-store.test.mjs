@@ -7,12 +7,16 @@ import { StateStore } from "../src/state-store.mjs";
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cuo-state-test-"));
 const file = path.join(directory, "state.json");
 try {
-  for (const settings of [{}, { quotaAlgorithm: "invalid" }]) {
+  for (const settings of [{}, { quotaAlgorithm: "invalid", quotaBarMode: "invalid" }]) {
     fs.writeFileSync(file, JSON.stringify({ version: 5, settings }));
     assert.equal(new StateStore(file).quotaAlgorithm, "standard");
   }
   const store = new StateStore(file);
-  assert.equal(store.quotaBarMode, "segmented");
+  assert.equal(store.quotaBarMode, "horizontal");
+  for (const mode of ["segmented", "horizontal"]) {
+    store.updateSettings({ quotaBarMode: mode });
+    assert.equal(new StateStore(file).quotaBarMode, mode);
+  }
   assert.equal(store.snapshot().settings.sidebar, false);
   assert.equal(store.snapshot().settings.turnBadges, false);
   store.updateSettings({ sidebar: true, turnBadges: true, budgets: { primary: 2, secondary: 10 }, quotaBarMode: "classic" });

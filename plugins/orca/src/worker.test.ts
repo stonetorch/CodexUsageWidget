@@ -17,8 +17,8 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
     assert.equal(init?.redirect, "error");
     if (url.pathname === "/api/quota/bar-mode") {
       assert.equal(init?.method, "POST");
-      assert.deepEqual(JSON.parse(String(init?.body)), { quotaBarMode: "classic" });
-      quotaBarMode = "classic";
+      assert.deepEqual(JSON.parse(String(init?.body)), { quotaBarMode: "horizontal" });
+      quotaBarMode = "horizontal";
       return Response.json({ quotaBarMode });
     }
     if (url.pathname === "/api/sessions") {
@@ -61,10 +61,10 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
   } });
   const worker = await mountWorker(main, { host });
   try {
-    const result = await worker.request("usage.read", { page: 0, quotaBarMode: "classic" });
+    const result = await worker.request("usage.read", { page: 0, quotaBarMode: "horizontal" });
     assert.equal(result.state, "ready");
     if (result.state !== "ready") throw new Error("Expected ready");
-    assert.equal(result.quotaBarMode, "classic");
+    assert.equal(result.quotaBarMode, "horizontal");
     assert.deepEqual(result.rows.map((row) => [row.id, row.running, row.linked, row.turn?.usageSummary?.totalTokens]), [
       ["active", true, true, 3], ["history", false, false, 2],
     ]);

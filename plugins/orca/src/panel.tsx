@@ -4,6 +4,12 @@ import {
 } from "orca";
 import type { Metrics, QuotaBarMode, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
 
+const nextBarMode = {
+  horizontal: { mode: "classic", label: "切换到旧版进度条", icon: "activity" },
+  classic: { mode: "segmented", label: "切换到分段进度条", icon: "layers" },
+  segmented: { mode: "horizontal", label: "切换到横向五段进度条", icon: "layers" },
+} as const;
+
 const snapshot = atom<Snapshot | null>(null);
 const refreshing = atom(false);
 const starting = atom(false);
@@ -108,9 +114,10 @@ export function setup(ctx: PanelContext): () => void {
   return () => clearTimeout(timer);
 }
 
-function QuotaMeter({ window, row, metrics, scope, classic }: {
-  window: WindowName; row: SessionRow; metrics: Metrics; scope: string; classic: boolean;
+function QuotaMeter({ window, row, metrics, scope, mode }: {
+  window: WindowName; row: SessionRow; metrics: Metrics; scope: string; mode: QuotaBarMode;
 }) {
+  const classic = mode === "classic";
   const label = window === "primary" ? "5h" : "1w";
   const state = row.windows[window];
   const estimate = metrics.quotaEstimate?.[window];
@@ -130,8 +137,10 @@ function QuotaMeter({ window, row, metrics, scope, classic }: {
   const full = progress === undefined ? 0 : Math.floor(progress / 20);
   const remainder = progress === undefined ? 0 : progress % 20;
   const meterLabel = `${scope} ${label} ${status}`;
-  const bars = classic || full > 3 ? [] : Array.from({ length: full }, () => 100);
+  const bars = mode !== "segmented" || full > 3 ? [] : Array.from({ length: full }, () => 100);
   const partial = Number((remainder * 5).toFixed(10));
+  const rowCount = mode === "horizontal" ? Math.ceil((progress ?? 0) / 100) : 0;
+  const visibleRows = Math.min(rowCount, 100);
   return (
     <Stack gap="xs">
       <Row justify="between" gap="sm">
@@ -140,6 +149,23 @@ function QuotaMeter({ window, row, metrics, scope, classic }: {
       </Row>
       {progress === undefined ? null : classic ? (
         <Progress label={meterLabel} labelHidden value={Math.min(100, progress)} />
+      ) : mode === "horizontal" ? (
+        <>
+          {Array.from({ length: visibleRows }, (_, row) => {
+            const remaining = Math.min(100, progress - row * 100);
+            return (
+              <Row key={row} gap="xs">
+                {Array.from({ length: Math.ceil(remaining / 20) }, (_, index) => (
+                  <Box key={index} width="20%" shrink>
+                    <Progress label={`${meterLabel} · 第 ${row * 5 + index + 1} 段`} labelHidden
+                      value={Math.min(100, (remaining - index * 20) * 5)} />
+                  </Box>
+                ))}
+              </Row>
+            );
+          })}
+          {rowCount > visibleRows ? <Text size="xs">{`…另有 ${rowCount - visibleRows} 行`}</Text> : null}
+        </>
       ) : (
         <>
           {full > 3 ? (
@@ -157,12 +183,12 @@ function QuotaMeter({ window, row, metrics, scope, classic }: {
   );
 }
 
-function Quotas({ row, metrics, label, classic }: { row: SessionRow; metrics: Metrics; label: string; classic: boolean }) {
+function Quotas({ row, metrics, label, mode }: { row: SessionRow; metrics: Metrics; label: string; mode: QuotaBarMode }) {
   return (
     <Stack gap="xs">
       <Text size="sm" weight="semibold">{label}</Text>
-      <QuotaMeter window="primary" row={row} metrics={metrics} scope={label} classic={classic} />
-      <QuotaMeter window="secondary" row={row} metrics={metrics} scope={label} classic={classic} />
+      <QuotaMeter window="primary" row={row} metrics={metrics} scope={label} mode={mode} />
+      <QuotaMeter window="secondary" row={row} metrics={metrics} scope={label} mode={mode} />
     </Stack>
   );
 }
@@ -182,7 +208,7 @@ function Tokens({ usage, label }: { usage?: Usage | null; label: string }) {
   );
 }
 
-function Session({ row, classic }: { row: SessionRow; classic: boolean }) {
+function Session({ row, mode }: { row: SessionRow; mode: QuotaBarMode }) {
   const turnLabel = row.running ? "当前轮" : "上一轮";
   const totalScope = row.running && row.turn ? "（不含进行中的轮次）" : "";
   const conversation = row.conversationQuotaEstimate;
@@ -218,8 +244,8 @@ function Session({ row, classic }: { row: SessionRow; classic: boolean }) {
         </Stack>
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
           <>
-            <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} classic={classic} />
-            {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} classic={classic} /> :
+            <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} mode={mode} />
+            {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} mode={mode} /> :
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
           </>
         )}
@@ -241,17 +267,17 @@ export default function Panel() {
   const result = read(snapshot);
   const busy = read(refreshing);
   const mode = result?.state === "ready" ? result.quotaBarMode : undefined;
-  const classic = mode === "classic";
+  const nextMode = mode && nextBarMode[mode];
   const canStart = result?.state === "offline" || result?.state === "launcher-missing" || result?.state === "startup-failed";
   return (
     <Stack gap="md">
       <Row justify="between" gap="sm">
         <Heading>Codex 用量</Heading>
         <Row gap="xs">
-          {mode ? (
-            <IconButton icon={classic ? "activity" : "layers"} size="xs" disabled={busy}
-              label={classic ? "切换到分段进度条" : "切换到旧版进度条"}
-              onPress={() => requestRefresh(undefined, false, false, classic ? "segmented" : "classic")} />
+          {nextMode ? (
+            <IconButton icon={nextMode.icon} size="xs" disabled={busy}
+              label={nextMode.label}
+              onPress={() => requestRefresh(undefined, false, false, nextMode.mode)} />
           ) : null}
           <IconButton icon="refresh" label="刷新" disabled={busy} onPress={() => requestRefresh()} />
         </Row>
@@ -273,7 +299,7 @@ export default function Panel() {
           {!result.total ? <Text muted>此工作区暂无用量记录。</Text> : null}
           {result.rows.length ? (
             <List label="Codex 会话">
-              {result.rows.map((row) => <Session key={row.id} row={row} classic={classic} />)}
+              {result.rows.map((row) => <Session key={row.id} row={row} mode={mode ?? "segmented"} />)}
             </List>
           ) : null}
           {result.pages > 1 ? (

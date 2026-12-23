@@ -3,9 +3,11 @@ import path from "node:path";
 import { statePath } from "./config.mjs";
 import { forkHistorySource } from "./usage-lineage.mjs";
 
+export const QUOTA_BAR_MODES = Object.freeze(["classic", "segmented", "horizontal"]);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   quotaAlgorithm: "standard",
-  quotaBarMode: "segmented",
+  quotaBarMode: "horizontal",
   sidebar: false,
   turnBadges: false,
   budgets: { primary: 1, secondary: 5 },
@@ -89,7 +91,7 @@ export class StateStore extends EventTarget {
     this.state.settings = {
       quotaAlgorithm: ["standard", "experimental"].includes(input.quotaAlgorithm)
         ? input.quotaAlgorithm : settings.quotaAlgorithm,
-      quotaBarMode: ["classic", "segmented"].includes(input.quotaBarMode)
+      quotaBarMode: QUOTA_BAR_MODES.includes(input.quotaBarMode)
         ? input.quotaBarMode : settings.quotaBarMode,
       sidebar: input.sidebar === undefined ? settings.sidebar : input.sidebar === true,
       turnBadges: input.turnBadges === undefined ? settings.turnBadges : input.turnBadges === true,
@@ -205,7 +207,8 @@ export class StateStore extends EventTarget {
           ...structuredClone(DEFAULT_SETTINGS),
           ...saved.settings,
           quotaAlgorithm: saved.settings?.quotaAlgorithm === "experimental" ? "experimental" : "standard",
-          quotaBarMode: saved.settings?.quotaBarMode === "classic" ? "classic" : "segmented",
+          quotaBarMode: QUOTA_BAR_MODES.includes(saved.settings?.quotaBarMode)
+            ? saved.settings.quotaBarMode : DEFAULT_SETTINGS.quotaBarMode,
           budgets: { ...DEFAULT_SETTINGS.budgets, ...saved.settings?.budgets },
         },
       };

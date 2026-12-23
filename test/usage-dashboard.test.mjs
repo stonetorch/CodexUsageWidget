@@ -104,11 +104,16 @@ test("records a Stop with the backend closed, then serves its usage and an older
     const script = await (await fetch(base + "/dashboard.js")).text();
     assert.doesNotThrow(() => new Function(script));
     const { sessions, quotaBarMode } = await (await fetch(base + "/api/sessions")).json();
-    assert.equal(quotaBarMode, "segmented");
+    assert.equal(quotaBarMode, "horizontal");
     const setMode = (body) => fetch(base + "/api/quota/bar-mode", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     assert.equal((await setMode({ quotaBarMode: "invalid" })).status, 400);
+    for (const mode of ["segmented", "horizontal"]) {
+      const response = await setMode({ quotaBarMode: mode });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { quotaBarMode: mode });
+    }
     assert.deepEqual(await (await setMode({ quotaBarMode: "classic" })).json(), { quotaBarMode: "classic" });
     assert.equal((await (await fetch(base + "/api/sessions")).json()).quotaBarMode, "classic");
     assert.deepEqual(sessions.map((session) => session.sessionId), [sessionId]);
