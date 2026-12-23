@@ -1,0 +1,84 @@
+import { assert, mockHost, mountWorker, test } from "orca/testing";
+import * as main from "./worker";
+
+const capabilities = ["workspace:read", "agent:read"];
+const cwd = "C:\\Dev\\Orca & Codex";
+const context = { workspaceId: "ws", displayName: "项目", branch: "main", terminals: [] };
+const workspace = { id: "ws", name: "项目", path: cwd, hostId: "local", kind: "worktree", branch: "main" };
+
+test("scopes lookup, matches only exact Orca IDs, and returns active and last-turn usage", async () => {
+  const urls: URL[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    assert.equal(url.origin, "http://127.0.0.1:47839");
+    assert.equal(init?.redirect, "error");
+    if (url.pathname === "/api/sessions") {
+      assert.equal(url.searchParams.get("cwd"), cwd);
+      return Response.json({ sessions: [
+        { sessionId: "history", cwd },
+        { sessionId: "active", cwd: "c:/dev/orca & codex/sub", running: true },
+        { sessionId: "similar", cwd: cwd + "-other" },
+        { sessionId: "escaped", cwd: cwd + "\\..\\other" },
+      ] });
+    }
+    assert.equal(url.pathname, "/api/session");
+    assert.equal(url.searchParams.get("recover"), "1");
+    const sessionId = url.searchParams.get("id");
+    return Response.json({
+      sessionId, cwd, usageSummary: { totalTokens: 100 },
+      activeTurn: sessionId === "active" ? { usageSummary: { totalTokens: 3 } } : null,
+      turns: [{ usageSummary: { totalTokens: 1 } }, { usageSummary: { totalTokens: 2 } }],
+      quotaWindows: { primary: "unlimited", secondary: "available" },
+    });
+  };
+  const host = mockHost({ capabilities, results: {
+    "workspace.readContext": context,
+    "workspace.list": { workspaces: [workspace], truncated: false },
+    "agents.list": { agents: [
+      { agent: "codex", terminalId: null, state: "working", stateStartedAt: 0, sessionId: "active", title: "关联标题" },
+      { agent: "codex", terminalId: null, state: "working", stateStartedAt: 0, sessionId: "orca_session_id:history", title: "不能关联" },
+    ] },
+  } });
+  const worker = await mountWorker(main, { host });
+  try {
+    const result = await worker.request("usage.read", { page: 0 });
+    assert.equal(result.state, "ready");
+    if (result.state !== "ready") throw new Error("Expected ready");
+    assert.deepEqual(result.rows.map((row) => [row.id, row.running, row.linked, row.turn?.usageSummary?.totalTokens]), [
+      ["active", true, true, 3], ["history", false, false, 2],
+    ]);
+    assert.equal(result.rows[0].windows.primary, "unlimited");
+    assert.equal(urls.length, 3);
+    assert.deepEqual(worker.refusals, []);
+  } finally {
+    globalThis.fetch = original;
+    await worker.deactivate();
+  }
+});
+
+test("skips backend contact for an unverified or remote workspace", async () => {
+  const original = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new Error("Unexpected request"); };
+  try {
+    for (const [hostId, id, state] of [
+      ["local", "other", "unmapped-workspace"], ["ssh:server", "ws", "remote-workspace"],
+    ]) {
+      const host = mockHost({ capabilities, results: {
+        "workspace.readContext": context,
+        "workspace.list": { workspaces: [{ ...workspace, id, hostId }], truncated: false },
+      } });
+      const worker = await mountWorker(main, { host });
+      try {
+        assert.deepEqual(await worker.request("usage.read", { page: 0 }), { state });
+      } finally {
+        await worker.deactivate();
+      }
+    }
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

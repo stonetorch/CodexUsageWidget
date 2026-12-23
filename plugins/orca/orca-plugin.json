@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 2,
+  "id": "codex-usage",
+  "name": "Codex 用量",
+  "version": "0.1.0",
+  "description": "查看当前本地工作区的 Codex 会话和轮次用量。",
+  "engines": { "orca": ">=1.4.312" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      { "id": "codex-usage", "title": "Codex 用量", "icon": "gauge", "entry": "src/panel.tsx", "ui": "components" }
+    ]
+  },
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "agent:read" }]
+}

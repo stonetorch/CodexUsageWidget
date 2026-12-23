@@ -1,0 +1,31 @@
+# Orca Desktop · Codex 用量
+
+面板位于 Orca 右侧活动栏，按当前本地工作区及其子目录列出 Codex 历史和活跃会话。每条会话显示会话合计和正在运行或上一轮的 5h / 1w 额度估计，可展开查看 Token 明细。会话合计可能涵盖多个额度周期。“无 5h 窗口”来自后端的 `quotaWindows.primary = "unlimited"`。窗口状态未知与窗口存在但尚无估值分别显示。
+
+## 安装和启动
+
+需要 Orca Desktop 1.4.312 或更新版本，以及包含工作区用量 API 和 `--headless` 的 Codex Usage Widget 后端。
+
+1. 启动后端。已有实例可直接复用。使用更新后的可执行文件时运行 `./dist/CodexUsageWidget.exe --headless`。从包含后端实现的源码根目录运行时可用 `npm start -- --headless`。
+2. 在 Orca 的 **Settings → Plugins** 启用插件，选择本地文件夹 `plugins/orca`。也可从项目根目录运行 `orca plugin dev load ./plugins/orca --json`，审阅 Orca 返回的授权并按提示使用其指纹。本插件需要 `trusted-worker`、`workspace:read` 和 `agent:read`。
+3. 聚焦一个本地工作区，在右侧活动栏打开 **Codex 用量**。面板打开时每 15 秒刷新，也可手动刷新。无应用界面接入且无前端请求约两分钟后，后端会退出。重开侧栏遇到连接失败时，重新启动后端。
+
+## 接口与证据
+
+- Orca 1.4.312 的 `orca plugin create --template worker-panel` 和生成的 `orca/host`、`orca/worker` 类型提供 `contributes.panels`、组件 UI、`plugin.request` 和 `orca.panels.handle`。请求由 Orca 在其受信任 Node 进程中转交本插件 worker。worker 仅向固定的 `http://127.0.0.1:47839` 发 GET 请求，拒绝重定向，依赖后端保持回环监听。页面不用浏览器跨域请求，也无需 CORS 配置。启动由上面的命令完成。 [Orca 插件编写指南](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md)
+- worker 通过 `workspace.readContext` 的 `workspaceId` 精确匹配 `workspace.list` 的工作区及路径。没有可确认的路径时显示状态。远程工作区不查询这台机器上的后端。
+- 列表使用 `GET /api/sessions?cwd=...`，详情使用 `GET /api/session?id=...&recover=1`。运行中由后端报告的活跃轮次识别。仅当同一工作区的 `agents.list` 返回 Codex 代理且其 `sessionId` 与某会话完全相同，才显示 Orca 关联和代理标题。公开 SDK 提供工作区的代理列表，未提供聚焦的 Codex 聊天 ID。没有匹配时仍显示会话列表。 [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
+
+## 验证
+
+以下 Orca 命令是离线检查，无需加载插件到当前 Orca 配置。
+
+```powershell
+orca --version
+orca plugin validate ./plugins/orca --json
+orca plugin inspect ./plugins/orca --json
+orca plugin test ./plugins/orca --json
+orca plugin check ./plugins/orca --json
+```
+
+安装后可在有历史会话的本地工作区对照两条后端接口验证列表和百分比，再切换到其他工作区、打开详情并启动一次 Codex 轮次，验证范围切换与刷新。可用只有周额度的账号验证“无 5h 窗口”，或用 `orca plugin check` 的 `ready` 夹具观察该状态。
