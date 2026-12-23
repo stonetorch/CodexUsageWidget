@@ -20,7 +20,7 @@ The application deliberately uses loopback-only local services. Keep CDP and hoo
 
 ## Completion & Rebuild Handoff
 
-After completing a change that affects the packaged application or runtime, tell the user to run `./build-exe.ps1` and restart the application to pick it up. Leave that rebuild and restart for the user to perform; do not start either automatically.
+After completing and testing a change that affects the packaged application or runtime, agents are authorized to run `./build-exe.ps1` to rebuild it. The script stops running Codex Usage Widget processes before publishing; report the build result and any warnings. Leave restarting the application to the user and tell them to restart it to pick up the build. If the build cannot be completed, explain the blocker and provide the command for the user.
 
 ## Coding Style & Naming Conventions
 
