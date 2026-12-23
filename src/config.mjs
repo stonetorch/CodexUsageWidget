@@ -28,6 +28,7 @@ export function connectionPath() {
 export function parseArgs(argv) {
   const options = {
     attach: false,
+    dashboard: false,
     debugPort: DEFAULT_DEBUG_PORT,
     hookPort: DEFAULT_HOOK_PORT,
     mock: false,
@@ -36,6 +37,7 @@ export function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--attach") options.attach = true;
+    else if (argument === "--dashboard") options.dashboard = true;
     else if (argument === "--mock") options.mock = true;
     else if (argument === "--debug-port") options.debugPort = Number(argv[++index]);
     else if (argument === "--hook-port") options.hookPort = Number(argv[++index]);

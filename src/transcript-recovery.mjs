@@ -15,7 +15,7 @@ function filenameHasSessionId(filename, sessionId) {
   return suffix === ".jsonl" || CHILD_SUFFIX.test(suffix);
 }
 
-function recentFiles(root, now, sessionIds = new Set(), prioritySessionIds = new Set()) {
+function recentFiles(root, now, sessionIds = new Set(), prioritySessionIds = new Set(), targetedOnly = false) {
   const directories = [root];
   const files = [];
   while (directories.length) {
@@ -28,8 +28,9 @@ function recentFiles(root, now, sessionIds = new Set(), prioritySessionIds = new
         directories.push(filePath);
       } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
         try {
-          const stat = fs.statSync(filePath);
           const prioritySessionId = [...prioritySessionIds].find((id) => filenameHasSessionId(entry.name, id));
+          if (targetedOnly && !prioritySessionId) continue;
+          const stat = fs.statSync(filePath);
           const sessionId = prioritySessionId || [...sessionIds].find((id) => filenameHasSessionId(entry.name, id));
           if (stat.size > 0 && (prioritySessionId || (stat.mtimeMs >= now - MAX_AGE_MS
             && (sessionId || stat.size <= 64 * 1024 * 1024)))) {
@@ -51,6 +52,7 @@ export function recoverRecentTranscripts({
   logger = console,
   seenFiles = null,
   prioritySessionIds = new Set(),
+  targetedOnly = false,
 }) {
   const snapshot = store.snapshot();
   const known = new Map(Object.values(snapshot.sessions || {})
@@ -63,7 +65,7 @@ export function recoverRecentTranscripts({
       activeSessions.set(sessionId, { turn, modified });
     }
   };
-  for (const { filePath, modified, size } of recentFiles(root, now, sessionIds, prioritySessionIds)) {
+  for (const { filePath, modified, size } of recentFiles(root, now, sessionIds, prioritySessionIds, targetedOnly)) {
     const signature = `${modified}:${size}`;
     const seen = seenFiles?.get(filePath);
     if (seen?.signature === signature) {
@@ -105,7 +107,7 @@ export function recoverRecentTranscripts({
   }
   for (const [sessionId, active] of activeSessions) store.setActiveTurn(sessionId, active.turn);
   for (const sessionId of Object.keys(store.snapshot().activeTurns || {})) {
-    if (!activeSessions.has(sessionId)) store.setActiveTurn(sessionId, null);
+    if ((!targetedOnly || prioritySessionIds.has(sessionId)) && !activeSessions.has(sessionId)) store.setActiveTurn(sessionId, null);
   }
   return added;
 }

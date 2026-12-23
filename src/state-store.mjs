@@ -77,7 +77,7 @@ export class StateStore extends EventTarget {
     if (!sessionId || !turnId || !metrics) return;
     const previousActiveTurn = this.activeTurns.get(sessionId);
     if (previousActiveTurn?.turnId === turnId) this.activeTurns.delete(sessionId);
-    const session = this.state.sessions[sessionId] || {
+    const session = (Object.hasOwn(this.state.sessions, sessionId) ? this.state.sessions[sessionId] : null) || {
       sessionId,
       cwd: event.cwd || null,
       model: event.model || metrics.model || null,
@@ -113,7 +113,7 @@ export class StateStore extends EventTarget {
     };
     session.turns = [...session.turns.filter((turn) => turn.turnId !== turnId), record]
       .sort((a, b) => String(a.completedAt || "").localeCompare(String(b.completedAt || ""))).slice(-200);
-    this.state.sessions[sessionId] = session;
+    Object.defineProperty(this.state.sessions, sessionId, { value: session, enumerable: true, writable: true, configurable: true });
 
     const newest = Object.values(this.state.sessions)
       .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
@@ -148,7 +148,12 @@ export class StateStore extends EventTarget {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       this.state.updatedAt = new Date().toISOString();
-      fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
+      if (fs.statSync(this.filePath, { throwIfNoEntry: false })?.isDirectory()) {
+        throw Object.assign(new Error("State path is a directory"), { code: "EISDIR" });
+      }
+      const pendingFile = this.filePath + "." + process.pid + ".tmp";
+      fs.writeFileSync(pendingFile, JSON.stringify(this.state, null, 2), { flush: true });
+      fs.renameSync(pendingFile, this.filePath);
       this.persistedState = structuredClone(this.state);
       this.lastPersistedAt = this.state.updatedAt;
       this.persistenceError = null;

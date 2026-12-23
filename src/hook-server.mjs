@@ -1,4 +1,5 @@
 import http from "node:http";
+import { dashboardHtml, dashboardScript } from "./usage-dashboard.mjs";
 import { parseTranscriptFile } from "./transcript.mjs";
 
 function readJson(request) {
@@ -42,12 +43,70 @@ async function parseWithRetry(filePath, turnId) {
   return lastResult;
 }
 
-export function startHookServer({ port, store, logger = console }) {
+function sendJson(response, status, data) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.end(JSON.stringify(data));
+}
+
+async function serveDashboard(request, response, dashboard) {
+  const url = new URL(request.url, "http://127.0.0.1");
+  if (request.method === "POST" && url.pathname === "/desktop" && request.headers["x-cuo-launcher"] === "1") {
+    const activated = await dashboard.activateDesktop(request.headers["x-cuo-attach"] === "1");
+    response.writeHead(activated ? 204 : 409).end();
+    return true;
+  }
+  if (request.method !== "GET") return false;
+  if (url.pathname === "/" || url.pathname === "/dashboard.js") {
+    dashboard.onView();
+    const html = url.pathname === "/";
+    response.writeHead(200, {
+      "content-type": html ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
+      "content-security-policy": "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    }).end(html ? dashboardHtml : dashboardScript);
+    return true;
+  }
+  if (url.pathname === "/api/sessions") {
+    dashboard.onView();
+    sendJson(response, 200, { sessions: dashboard.analysis.listSessions() });
+    return true;
+  }
+  if (url.pathname === "/api/session" && url.searchParams.has("id")) {
+    dashboard.onView();
+    const session = dashboard.analysis.session(url.searchParams.get("id"), { recover: url.searchParams.get("recover") === "1" });
+    sendJson(response, session ? 200 : 404, session ?? { error: "session-not-found" });
+    return true;
+  }
+  if (url.pathname === "/api/limits") {
+    dashboard.onView();
+    sendJson(response, 200, { limits: await dashboard.limits() });
+    return true;
+  }
+  return false;
+}
+
+export function startHookServer({ port, store, dashboard, logger = console }) {
   const diagnostics = { savedTurns: 0, lastError: null };
   const server = http.createServer(async (request, response) => {
-    if (request.method === "GET" && request.url === "/health") {
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ running: true, ...diagnostics, persistence: store.persistenceStatus?.() || null }));
+    const host = `127.0.0.1:${request.socket.localPort}`;
+    if (request.headers.host !== host || (request.headers.origin && request.headers.origin !== `http://${host}`)
+      || (request.headers["sec-fetch-site"] === "cross-site" && (request.method !== "GET"
+        || request.url !== "/" || request.headers["sec-fetch-mode"] !== "navigate"))) {
+      response.writeHead(403).end();
       return;
+    }
+    if (request.method === "GET" && request.url === "/health") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ running: true, dashboard: !!dashboard, ...diagnostics, persistence: store.persistenceStatus?.() || null }));
+      return;
+    }
+    if (dashboard) {
+      try { if (await serveDashboard(request, response, dashboard)) return; }
+      catch (error) {
+        logger.warn?.(`Dashboard request failed: ${error.message}`);
+        if (!response.headersSent) sendJson(response, 500, { error: "dashboard-request-failed" });
+        return;
+      }
     }
     if (request.method !== "POST" || request.url !== "/hook") {
       response.writeHead(404).end();
@@ -75,6 +134,7 @@ export function startHookServer({ port, store, logger = console }) {
       if (!response.headersSent) response.writeHead(500, { "content-type": "application/json" }).end('{"saved":false,"error":"hook-error"}');
     }
   });
+  server.recordQueuedTurns = (count) => { diagnostics.savedTurns += count; };
   server.listen(port, "127.0.0.1");
   return server;
 }

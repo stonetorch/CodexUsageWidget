@@ -220,7 +220,7 @@ export function parseActiveTranscriptFile(filePath) {
   return { sessionId, turnId, cwd, metrics };
 }
 
-export function parseCompletedTranscriptFile(filePath, limit = Infinity) {
+export function parseCompletedTranscriptFile(filePath, limit = Infinity, requestedTurnIds = null) {
   const entries = transcriptEntries(fs.readFileSync(filePath, "utf8"));
   let sessionId = null;
   let cwd = null;
@@ -237,7 +237,10 @@ export function parseCompletedTranscriptFile(filePath, limit = Infinity) {
     }
   }
   if (!sessionId) return [];
-  return [...completedTurnIds].slice(-limit).map((turnId) => ({
+  const turnIds = requestedTurnIds
+    ? [...completedTurnIds].filter((id) => requestedTurnIds.has(id))
+    : [...completedTurnIds].slice(-limit);
+  return turnIds.map((turnId) => ({
     sessionId, turnId, cwd, metrics: parseTranscriptEntries(entries, turnId),
   })).filter((record) => record.metrics);
 }

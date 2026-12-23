@@ -3,7 +3,7 @@
 > [!WARNING]
 > This project is vibe-coded and has **never been reviewed at the code level**. It may contain defects, security holes, or unexpected behavior — read the source and assess the risk yourself before using it.
 
-A Windows overlay that shows your **5-hour / weekly remaining quota** and **per-turn token usage** right inside the Codex Desktop composer.
+View **5-hour / weekly remaining quota** and **per-turn token usage** in the Codex Desktop overlay or a local dashboard. The dashboard also covers Codex sessions from Orca, Codex CLI, and dsh-TUI.
 
 [简体中文](README.md) | **English**
 
@@ -33,24 +33,28 @@ The launcher picks a path based on the current state of Codex:
 | --- | --- |
 | Not running | The launcher cold-starts Codex with a loopback CDP port and injects the widget |
 | Running with a loopback CDP port open | It connects to that process and shows the widget |
-| Running without a CDP port | This run only brings the window to the front. To get the widget, fully exit Codex from the system tray and double-click the EXE again |
+| Running without a CDP port | It brings Codex to the front and opens the dashboard. To get the overlay, fully exit Codex from the system tray and double-click the EXE again |
 
 The launcher keeps running in the background; its log is at `%LOCALAPPDATA%\CodexUsageOverlay\launcher.log`. On first run it adds this project's Stop hook to `~/.codex/hooks.json`, backing the file up first. Codex may ask you to trust the hook in-app; if you don't, data still arrives through transcript recovery, just a little later.
 
-Both the CDP and hook ports bind to loopback only. For runtime status, `GET http://127.0.0.1:47839/health` reports saved turn count, the last hook error type, and when state was last written successfully, plus any write error.
+To open the dashboard directly, run `& .\dist\CodexUsageWidget.exe --dashboard` in PowerShell or run `npm run dashboard` from source. The default address is `http://127.0.0.1:47839/`. Choose a recent session or enter a session ID to recover an older transcript still on disk. The dashboard and Desktop overlay share one analysis process, which exits after about two minutes without viewers.
+
+The Stop hook queues events in `%LOCALAPPDATA%\CodexUsageOverlay\hook-events`, including while the app is closed. The next start imports the completed turns whose transcripts are available. The existing session and turn cache limits apply.
+
+Both the CDP and usage service ports bind to loopback only. For runtime status, `GET http://127.0.0.1:47839/health` reports saved turn count, the last hook error type, and when state was last written successfully, plus any write error.
 
 ## Where the data comes from
 
 | Data | Source |
 | --- | --- |
-| 5-hour / weekly remaining quota | `account/rateLimits/read` from the Codex App Server, refreshed every 60 seconds and immediately on `account/rateLimits/updated` notifications |
+| 5-hour / weekly remaining quota | `account/rateLimits/read` from the Codex App Server. The dashboard queries on demand. The Desktop overlay refreshes every 60 seconds and receives update notifications |
 | Per-turn tokens | The local log's `token_usage_record.turn_token_usage`; the legacy format is only diffed when a valid cumulative baseline exists and the counter has not gone backwards |
 | Missing turns | Every 15 seconds the newest local session files are scanned, recovering up to the last 200 completed turns per file and re-parsing older usage records |
 | Reset-probability forecast | The public third-party `codex.gussuriworks.com/api/current` API, refreshed every 10 minutes. It is the project's only outbound request; on failure or an unexpected shape the previous result is kept |
 
 A turn without a baseline is marked unknown, so inherited history is never attributed to the current turn. The session ID of the page you are looking at is scanned first, so its transcript is recovered even when the file is older than 48 hours. Legacy records that were never re-parsed are excluded from quota estimation.
 
-While the current conversation has an unfinished turn, the widget shows that turn's usage as of the latest log write; once the turn completes it goes back to "last turn". That way last-turn usage updates after the record lands even if the hook is skipped or its delivery fails — a hook request only reports success once the write succeeded.
+While the current conversation has an unfinished turn, the widget shows that turn's usage as of the latest log write; once the turn completes it goes back to "last turn". That way last-turn usage updates after the record lands even if the hook is skipped or its delivery fails.
 
 ## Quota estimation
 
@@ -81,6 +85,7 @@ The build produces a single `dist/CodexUsageWidget.exe`. For development you can
 
 ```powershell
 npm start          # source mode; launches Codex when needed and injects the widget
+npm run dashboard  # open the local dashboard
 npm run attach     # attach to an already running Codex that has an open CDP port
 .\start.ps1        # PowerShell convenience wrapper for the above
 node test/demo-server.mjs   # preview the widget at http://127.0.0.1:41737 without Codex

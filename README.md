@@ -3,7 +3,7 @@
 > [!WARNING]
 > 这个项目是 Vibe Coding 的产物，**没有在代码层面做过审查**。可能存在缺陷、安全漏洞或未预期的行为，请自行阅读源码、评估风险后再使用。
 
-在 Codex Desktop 输入栏里直接显示 **5 小时 / 每周剩余额度** 与 **逐轮 Token 消耗** 的 Windows 浮窗。
+在 Codex Desktop 浮窗或本地网页查看 **5 小时 / 每周剩余额度** 和 **逐轮 Token 消耗**。本地网页也适用于 Orca、Codex CLI 和 dsh-TUI 中使用 Codex 的会话。
 
 **简体中文** | [English](README.en.md)
 
@@ -33,24 +33,28 @@
 | --- | --- |
 | 未运行 | 启动器带本机 CDP 端口冷启动 Codex，并注入浮窗 |
 | 已运行，且该进程开放了本机 CDP 端口 | 直接连接并显示浮窗 |
-| 已运行，但没有 CDP 端口 | 本次只唤出窗口。想要浮窗，请先从系统托盘**完整退出** Codex，再双击 EXE |
+| 已运行，但没有 CDP 端口 | 唤出 Codex 并打开本地网页。要显示浮窗，请从系统托盘**完整退出** Codex，再双击 EXE |
 
 启动器保持在后台运行，日志在 `%LOCALAPPDATA%\CodexUsageOverlay\launcher.log`。首次运行会自动向 `~/.codex/hooks.json` 添加本项目的 Stop Hook，并在修改前备份；Codex 可能要求在应用内信任该 Hook，未信任时仍可通过转录补录取得数据，只是更新稍慢。
 
-CDP 与 Hook 端口都只监听本机回环地址。后台可访问 `GET http://127.0.0.1:47839/health` 查看运行状态：已保存轮次数、最近一次 Hook 错误类型，以及 state 最近成功写入时间和写入错误。
+只打开本地网页时，在 PowerShell 运行 `& .\dist\CodexUsageWidget.exe --dashboard`，源码模式用 `npm run dashboard`。网页默认地址是 `http://127.0.0.1:47839/`，可以从最近会话列表选择，也可以输入会话 ID 查询仍保存在本机的旧记录。Desktop 浮窗与网页共用一个分析进程。没有查看活动约两分钟后，后台会退出。
+
+Stop Hook 会把事件写入 `%LOCALAPPDATA%\CodexUsageOverlay\hook-events`。应用关闭时也会记录，下一次启动时会补录可读取的已完成轮次。恢复的数据沿用现有会话和轮次缓存上限。
+
+CDP 与用量服务端口都只监听本机回环地址。后台可访问 `GET http://127.0.0.1:47839/health` 查看运行状态：已保存轮次数、最近一次 Hook 错误类型，以及 state 最近成功写入时间和写入错误。
 
 ## 数据来源
 
 | 数据 | 来源 |
 | --- | --- |
-| 5 小时 / 每周剩余额度 | Codex App Server 的 `account/rateLimits/read`，每 60 秒刷新，收到 `account/rateLimits/updated` 通知时立即更新 |
+| 5 小时 / 每周剩余额度 | Codex App Server 的 `account/rateLimits/read`；打开网页时按需查询，Desktop 浮窗运行时每 60 秒刷新，并接收更新通知 |
 | 逐轮 Token | 本地日志 `token_usage_record.turn_token_usage`；旧格式只在存在有效累计基线且计数未回退时求差 |
 | 缺失轮次 | 每 15 秒扫描最近更新的本地会话记录，补录每个文件最近最多 200 个已完成轮次，并重新解析替换旧版用量记录 |
 | 重置概率预测 | 第三方公开接口 `codex.gussuriworks.com/api/current`，每 10 分钟刷新一次；这是本项目唯一的对外请求，失败或返回异常时保留上一次结果 |
 
 缺少基线时该轮标为未知，避免把继承的历史累计量归到当前轮次。当前打开页面的会话 ID 会被优先扫描，即使转录文件超过 48 小时也不会遗漏。未重新解析的旧版记录不用于额度估算。
 
-当前对话有未完成轮次时，浮窗改为显示本轮截至最近一次日志写入的消耗比例；轮次完成后恢复“上轮消耗”。这样即使 Hook 被跳过或投递失败，“上一轮消耗”仍可在记录落盘后更新——Hook 请求只有在成功写入后才返回成功。
+当前对话有未完成轮次时，浮窗改为显示本轮截至最近一次日志写入的消耗比例；轮次完成后恢复“上轮消耗”。这样即使 Hook 被跳过或投递失败，“上一轮消耗”仍可在记录落盘后更新。
 
 ## 额度估算
 
@@ -83,6 +87,7 @@ npm test
 
 ```powershell
 npm start          # 源码模式，必要时启动 Codex 并注入
+npm run dashboard  # 只打开本地用量网页
 npm run attach     # 附加到已在运行、且已开放 CDP 端口的 Codex
 .\start.ps1        # 上面的 PowerShell 便捷封装
 node test/demo-server.mjs   # 打开 http://127.0.0.1:41737 预览浮窗，不需要 Codex

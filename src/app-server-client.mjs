@@ -53,11 +53,20 @@ export class AppServerClient extends EventTarget {
       const message = chunk.trim();
       if (message) this.logger.debug?.(`[app-server] ${message}`);
     });
-    this.process.on("exit", (code, signal) => {
-      const error = new Error(`Codex app-server exited (${code ?? signal ?? "unknown"})`);
-      for (const pending of this.pending.values()) pending.reject(error);
+    const child = this.process;
+    const onStop = (error) => {
+      if (this.process !== child) return;
+      for (const pending of this.pending.values()) {
+        clearTimeout(pending.timeout);
+        pending.reject(error);
+      }
       this.pending.clear();
       this.process = null;
+    };
+    child.on("error", onStop);
+    child.stdin.on("error", () => { /* Pending requests are rejected on exit. */ });
+    child.on("exit", (code, signal) => {
+      onStop(new Error(`Codex app-server exited (${code ?? signal ?? "unknown"})`));
       this.dispatchEvent(new CustomEvent("exit", { detail: { code, signal } }));
     });
 
