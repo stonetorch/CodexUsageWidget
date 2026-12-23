@@ -2,7 +2,7 @@ import { toolbarPlacement, intersects } from "./placement.mjs";
 
 // Keep the user-facing version paired with the injected implementation version.
 // Bump both when a new overlay implementation is released.
-export const WIDGET_IMPLEMENTATION_VERSION = 24;
+export const WIDGET_IMPLEMENTATION_VERSION = 25;
 export const WIDGET_DISPLAY_VERSION = `v${WIDGET_IMPLEMENTATION_VERSION}`;
 
 export function messageMarker(value) {
@@ -88,16 +88,40 @@ export function resetAlert(probability, threshold = 0.7) {
   return Number.isFinite(value) && value >= threshold;
 }
 
-export function formatQuota(estimate) {
+export function formatQuota(estimate, windowStatus, windowLabel = "5h") {
+  if (windowStatus === "unlimited") return `无 ${windowLabel} 限制`;
   const value = estimate?.percent;
   if (value == null || !Number.isFinite(value)) {
-    return !estimate || ["missing-token-usage", "incomplete-history"].includes(estimate.reason)
-      ? "--" : "无法估算";
+    if (!estimate || ["missing-token-usage", "incomplete-history"].includes(estimate.reason)) {
+      return windowStatus === "unknown" ? "未知" : "--";
+    }
+    return "无法估算";
   }
-  return `约 ${value >= 10 ? value.toFixed(1) : value >= 1 ? value.toFixed(2) : value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%`;
+  const prefix = estimate.source === "observed-lower-bound" ? "至少"
+    : estimate.source === "estimated-lower-bound" ? "估算下限" : "约";
+  return `${prefix} ${value >= 10 ? value.toFixed(1) : value >= 1 ? value.toFixed(2) : value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%`;
 }
 
-function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertAt, ordinaryChat, newWorkChat, appMode, implementationVersion, displayVersion) {
+export function formatRemaining(window, windowStatus, windowLabel) {
+  if (windowStatus === "unlimited") return `无 ${windowLabel} 限制`;
+  if (windowStatus === "unknown") return "未知";
+  if (!Number.isFinite(window?.usedPercent)) return "--";
+  return `${Math.max(0, 100 - window.usedPercent).toFixed(0)}%`;
+}
+
+// The session estimate covers completed history. Add the active turn only where both estimates exist.
+export function conversationQuota(quota, activeTurn, quotaWindows) {
+  return Object.fromEntries(["primary", "secondary"].map((window) => {
+    const history = quota?.[window];
+    if (!activeTurn || quotaWindows?.[window] === "unlimited" || !Number.isFinite(history?.percent)) return [window, history];
+    const active = activeTurn.quotaEstimate?.[window];
+    if (!Number.isFinite(active?.percent)) return [window, { ...history, excludesActive: true }];
+    const source = active.source === "observed-lower-bound" ? "estimated-lower-bound" : history.source;
+    return [window, { ...history, percent: history.percent + active.percent, source }];
+  }));
+}
+
+function bootstrap(state, place, overlaps, makeMarker, quotaText, remainingText, totalQuota, pageId, alertAt, ordinaryChat, newWorkChat, appMode, implementationVersion, displayVersion) {
   if (window.__codexUsageOverlayV2) { window.__codexUsageOverlayV2.update(state); return; }
   let current = state || {};
   let lastCdpUpdateAt = Date.now();
@@ -117,18 +141,22 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>
     :host([hidden]){display:none!important}*{box-sizing:border-box}
-    button{cursor:pointer}.widget{display:flex;align-items:center;gap:5px;width:100%;height:28px;max-width:100%;padding:3px 8px;border:1px solid color-mix(in srgb,CanvasText 24%,transparent);border-radius:999px;background:color-mix(in srgb,Canvas 86%,CanvasText 14%);color:CanvasText;font:500 11px/1.2 system-ui,'Segoe UI',sans-serif;white-space:nowrap;overflow:hidden;pointer-events:auto;box-shadow:0 2px 8px #0002}
+    button{cursor:pointer}.widget{display:flex;align-items:center;gap:5px;width:100%;min-height:44px;max-width:100%;padding:3px 6px;border:1px solid color-mix(in srgb,CanvasText 24%,transparent);border-radius:999px;background:color-mix(in srgb,Canvas 86%,CanvasText 14%);color:CanvasText;font:500 11px/1.2 system-ui,'Segoe UI',sans-serif;white-space:nowrap;overflow:hidden;pointer-events:auto;box-shadow:0 2px 8px #0002}
     .widget span{overflow:hidden;text-overflow:ellipsis}.widget .tail{margin-left:auto;display:flex;align-items:center;gap:1px;flex:none}.widget .reset-flag{flex:none;font-size:12px;line-height:1}.widget:focus-visible{outline:2px solid #10a37f}
-    :host([data-narrow=true]) .last{display:none}
+    .pill-summary{display:grid;grid-template-columns:auto minmax(0,1.15fr) minmax(0,1fr);align-items:center;column-gap:4px;flex:1;min-width:0;text-align:center;font-variant-numeric:tabular-nums}
+    .pill-summary span:nth-child(3n+1){text-align:left}.pill-summary .window-label{opacity:.7}
+    :host([data-compact=true]) .pill-summary{font-size:10px}
+    .pill-summary>span{white-space:normal;overflow-wrap:anywhere}
+    .usage-details{margin:10px 0}.usage-details summary{cursor:pointer}
     .panel{position:absolute;bottom:calc(100% + 8px);left:var(--panel-left,0px);width:380px;max-width:calc(100vw - 16px);max-height:78vh;overflow:auto;padding:14px;border:1px solid color-mix(in srgb,CanvasText 24%,transparent);border-radius:12px;background:Canvas;color:CanvasText;box-shadow:0 12px 32px #0005;font:12px/1.5 system-ui,'Segoe UI',sans-serif;pointer-events:auto}
     :host([data-panel-below=true]) .panel{top:calc(100% + 8px);bottom:auto}
     .panel[hidden],[hidden]{display:none!important}.panel h2{font-size:14px;margin:0 0 8px}.panel p{margin:6px 0}.mark{margin-left:2px;opacity:.6;cursor:help;font-size:11px}.mark:hover{opacity:1}.panel fieldset{border:0;border-top:1px solid color-mix(in srgb,CanvasText 16%,transparent);padding:8px 0 0;margin:10px 0 0}.panel label{display:flex;align-items:center;gap:6px;margin:6px 0}.panel input[type=number]{width:65px;background:Canvas;color:CanvasText;border:1px solid color-mix(in srgb,CanvasText 35%,transparent);border-radius:4px;padding:2px}.hint{opacity:.7}
     .tabs{display:flex;gap:4px;margin:7px 0}.tabs button,.small{border:1px solid color-mix(in srgb,CanvasText 24%,transparent);border-radius:7px;background:transparent;color:CanvasText;padding:4px 8px;font:inherit}.tabs button[aria-selected=true]{background:color-mix(in srgb,CanvasText 14%,Canvas);font-weight:650}
     .metrics{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;padding:8px;border-radius:8px;background:color-mix(in srgb,CanvasText 6%,Canvas)}.metric{display:flex;justify-content:space-between;gap:8px}.metric span{opacity:.7}.metric strong{font-variant-numeric:tabular-nums;text-align:right}
     .page-head,.section-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.page-head h2{margin:0;flex:1;text-align:center}.page-head .small{padding:3px 6px}.page-head::after{content:"";width:45px}.settings-link{display:flex;align-items:center;justify-content:space-between;width:100%;padding:9px 10px;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:8px;background:color-mix(in srgb,CanvasText 4%,Canvas);color:CanvasText;font:inherit;text-align:left}.settings-link strong,.settings-link small{display:block}.settings-link small{margin-top:2px;opacity:.7}.settings-link .chevron{font-size:20px;line-height:1;opacity:.65}.settings-link+.settings-link{margin-top:6px}.evidence{max-height:190px;overflow:auto;margin-top:6px}.evidence table{width:100%;border-collapse:collapse;font-size:10px;font-variant-numeric:tabular-nums}.evidence th,.evidence td{padding:3px 4px;border-bottom:1px solid color-mix(in srgb,CanvasText 10%,transparent);text-align:right}.evidence th:first-child,.evidence td:first-child{text-align:left;max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.danger{margin-top:8px;border-color:#d55!important;color:#d55!important}
-  </style><button class="widget" aria-expanded="false"><span id="five">5h --</span><span>·</span><span id="week">周 --</span><span>·</span><span class="last" id="last">上轮 --</span><span class="tail"><span class="reset-flag" id="reset-flag" hidden>⚡</span><span class="gear">⚙</span></span></button>
-  <section class="panel" hidden><div id="usage-view"><h2>用量</h2><p id="remaining"></p><p id="session"><span>会话历史累计</span><span class="mark" id="session-window-mark" aria-label="完整窗口等值说明" title="完整窗口等值：这里显示的是整个会话历史累计相当于多少个完整额度窗口，而不是当前 5 小时或每周窗口已用的额度。">ⓘ</span><span id="session-values"></span><span class="mark" id="session-partial-mark" aria-label="已记录轮次范围说明" title="仅含已记录轮次：部分历史 token 未归属到具体轮次，未计入上述累计且不按固定比例补算，因此实际历史累计可能更高。" hidden>ⓘ</span></p><p id="previous"></p>
-  <fieldset><div class="tabs" role="tablist"><button id="scope-last" type="button" role="tab">上一轮</button><button id="scope-session" type="button" role="tab">当前会话</button></div><div class="metrics"><div class="metric"><span>总 token</span><strong id="metric-total">--</strong></div><div class="metric"><span>输出 token</span><strong id="metric-output">--</strong></div><div class="metric"><span>未缓存输入</span><strong id="metric-uncached">--</strong></div><div class="metric"><span>缓存输入</span><strong id="metric-cached">--</strong></div><div class="metric"><span>缓存写入</span><strong id="metric-write">--</strong></div><div class="metric"><span>缓存命中率</span><strong id="metric-hit">--</strong></div><div class="metric"><span>参考费用</span><strong id="metric-cost">--</strong></div><div class="metric"><span>模型</span><strong id="metric-model">--</strong></div></div><p class="hint" id="metric-note"></p></fieldset>
+  </style><button class="widget" aria-expanded="false"><span class="pill-summary"><span>耗用</span><span class="window-label">5h</span><span class="window-label">1w</span><span id="pill-session-label">会话</span><span id="pill-session-five">--</span><span id="pill-session-week">--</span><span id="pill-turn-label">上轮</span><span id="pill-turn-five">--</span><span id="pill-turn-week">--</span></span><span class="tail"><span class="reset-flag" id="reset-flag" hidden>⚡</span><span class="gear">⚙</span></span></button>
+  <section class="panel" hidden><div id="usage-view"><h2>用量</h2><p id="session"><span>会话累计</span><span class="mark" id="session-window-mark" aria-label="完整窗口等值说明" title="完整窗口等值：这里显示的是会话累计相当于多少个完整额度窗口，而不是当前 5 小时或每周窗口已用的额度。">ⓘ</span><span id="session-values"></span><span class="mark" id="session-partial-mark" aria-label="已记录轮次范围说明" title="仅含已记录轮次：部分历史 token 未归属到具体轮次，未计入上述累计且不按固定比例补算，因此实际历史累计可能更高。" hidden>ⓘ</span></p><p class="hint" id="session-partial-note" hidden></p><p id="previous"></p><p class="hint" id="remaining"></p>
+  <details class="usage-details"><summary>Token 与参考费用</summary><fieldset><div class="tabs" role="tablist"><button id="scope-last" type="button" role="tab">上一轮</button><button id="scope-session" type="button" role="tab">当前会话</button></div><div class="metrics"><div class="metric"><span>总 token</span><strong id="metric-total">--</strong></div><div class="metric"><span>输出 token</span><strong id="metric-output">--</strong></div><div class="metric"><span>未缓存输入</span><strong id="metric-uncached">--</strong></div><div class="metric"><span>缓存输入</span><strong id="metric-cached">--</strong></div><div class="metric"><span>缓存写入</span><strong id="metric-write">--</strong></div><div class="metric"><span>缓存命中率</span><strong id="metric-hit">--</strong></div><div class="metric"><span>参考费用</span><strong id="metric-cost">--</strong></div><div class="metric"><span>模型</span><strong id="metric-model">--</strong></div></div><p class="hint" id="metric-note"></p></fieldset></details>
   <fieldset><button class="settings-link" id="settings-open" type="button"><span><strong>估算与设置</strong><small>估算证据、显示选项</small></span><span class="chevron" aria-hidden="true">›</span></button><button class="settings-link" id="reset-open" type="button"><span><strong>重置概率预测</strong><small>Tibo 重置 Codex 额度的概率</small></span><span class="chevron" aria-hidden="true">›</span></button></fieldset></div>
   <div id="reset-view" hidden><div class="page-head"><button class="small" id="reset-back" type="button">← 返回</button><h2>重置概率预测</h2></div>
   <p class="hint">Tibo 随机重置 Codex 额度的概率预测，数据来自 codex.gussuriworks.com 的公开接口。</p>
@@ -148,11 +176,9 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
   const rect = (element) => { const r = element.getBoundingClientRect(); return { left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height }; };
   const visible = (element) => element?.isConnected && rect(element).width > 0 && rect(element).height > 0 && getComputedStyle(element).visibility !== "hidden";
   const buttons = (element) => [...element.querySelectorAll("button,[role=button]")].filter(visible);
-  const remaining = (value) => value ? `${Math.max(0,100-Number(value.usedPercent||0)).toFixed(0)}%` : "--";
-  const pair = (estimate) => `${quotaText(estimate?.primary)} / ${quotaText(estimate?.secondary)}`;
-  const activeQuotaText = (estimate) => estimate?.source === "observed-lower-bound"
-    ? quotaText(estimate).replace(/^约 /,"至少 ") : quotaText(estimate);
-  const activePair = (estimate) => `${activeQuotaText(estimate?.primary)} / ${activeQuotaText(estimate?.secondary)}`;
+  const primaryQuota = (estimate) => quotaText(estimate?.primary, current.quotaWindows?.primary, "5h");
+  const secondaryQuota = (estimate) => quotaText(estimate?.secondary, current.quotaWindows?.secondary, "1w");
+  const pair = (estimate) => `${primaryQuota(estimate)} / ${secondaryQuota(estimate)}`;
   const integer = (value) => value!=null&&Number.isFinite(Number(value)) ? Math.round(Number(value)).toLocaleString() : "--";
   const money = (value) => {const x=Number(value);return value!=null&&Number.isFinite(x)?`$${x<.01?x.toFixed(4):x.toFixed(3)}`:"--";};
   const rate = (value) => value!=null&&Number.isFinite(Number(value)) ? `${(Number(value)*100).toFixed(1)}%` : "--";
@@ -213,15 +239,33 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
     const active=session?.activeTurn;
     const sessionDebug=window.__CODEX_USAGE_WIDGET_SESSION__||{};
     $("runtime-status").textContent=`页面 session_id：${sessionDebug.detectedSessionId||"未提取"} · state 会话：${sessionDebug.sessionId||"未匹配"} · ${active?`运行中 ${active.turnId}`:"未检测到运行轮次"} · 匹配方式 ${sessionDebug.method||"未知"}`;
-    $("five").textContent=`5h余 ${remaining(limits.primary)}`;
-    $("week").textContent=`周余 ${remaining(limits.secondary)}`;
-    $("last").textContent=active?`本轮 ${activePair(active.quotaEstimate)}`:`上轮 ${pair(last?.quotaEstimate)}`;
-    $("remaining").textContent=`剩余：5 小时 ${remaining(limits.primary)} · 每周 ${remaining(limits.secondary)}`;
-    const partialHistory=session?.quotaEstimate?.primary?.partialHistory;
-    $("session-values").textContent=`：5 小时 ${quotaText(session?.quotaEstimate?.primary)} · 每周 ${quotaText(session?.quotaEstimate?.secondary)}`;
+    const sessionQuota=totalQuota(session?.quotaEstimate,active,current.quotaWindows);
+    const selectedTurn=active||last;
+    const turnQuota=selectedTurn?.quotaEstimate;
+    const partialHistory=[sessionQuota.primary,sessionQuota.secondary]
+      .some((estimate)=>estimate?.partialHistory || estimate?.scope==="recorded-turns");
+    const excludesActive=[sessionQuota.primary,sessionQuota.secondary].some((estimate)=>estimate?.excludesActive);
+    const sessionLabel=partialHistory?"已录":excludesActive?"累计":"会话";
+    const turnLabel=active?"本轮":"上轮";
+    $("pill-session-label").textContent=sessionLabel;
+    $("pill-session-five").textContent=primaryQuota(sessionQuota);
+    $("pill-session-week").textContent=secondaryQuota(sessionQuota);
+    $("pill-turn-label").textContent=turnLabel;
+    $("pill-turn-five").textContent=primaryQuota(turnQuota);
+    $("pill-turn-week").textContent=secondaryQuota(turnQuota);
+    root.querySelector(".widget").title=`${partialHistory?"会话已记录用量":"会话累计"}${excludesActive?"（部分窗口未计入本轮）":""} 5h / 1w：${pair(sessionQuota)} · ${turnLabel}：${pair(turnQuota)}`;
+    const fiveRemaining=remainingText(limits.primary,current.quotaWindows?.primary,"5h");
+    const weekRemaining=remainingText(limits.secondary,current.quotaWindows?.secondary,"1w");
+    $("remaining").textContent=`账户剩余：5h ${fiveRemaining} · 1w ${weekRemaining}`;
+    $("session-values").textContent=`：5h ${primaryQuota(sessionQuota)} · 1w ${secondaryQuota(sessionQuota)}`;
     $("session-partial-mark").hidden=!partialHistory;
-    $("previous").textContent=active?`本轮已消耗：5 小时 ${activeQuotaText(active.quotaEstimate?.primary)} · 每周 ${activeQuotaText(active.quotaEstimate?.secondary)}`:`上一轮消耗：5 小时 ${quotaText(last?.quotaEstimate?.primary)} · 每周 ${quotaText(last?.quotaEstimate?.secondary)}`;
-    const selected=detailScope==="session"?session:(active||last);
+    $("session-partial-note").textContent=[
+      partialHistory?"会话累计仅含已记录用量。":"",
+      excludesActive?"部分窗口的会话累计尚未计入本轮。":""
+    ].filter(Boolean).join(" ");
+    $("session-partial-note").hidden=!partialHistory&&!excludesActive;
+    $("previous").textContent=`${active?"本轮已耗用":"上一轮耗用"}：5h ${primaryQuota(turnQuota)} · 1w ${secondaryQuota(turnQuota)}`;
+    const selected=detailScope==="session"?session:selectedTurn;
     const summary=selected?.usageSummary;
     $("scope-last").textContent=active?"本轮":"上一轮";
     $("scope-last").setAttribute("aria-selected",String(detailScope==="last"));
@@ -234,7 +278,7 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
     $("metric-hit").textContent=rate(summary?.cacheHitRate);
     $("metric-cost").textContent=money(summary?.referenceCost);
     $("metric-model").textContent=summary?.model||"--";
-    $("metric-note").textContent=`参考费用按 API token 价格加权${summary?.approximate?partialHistory?"，历史轮次不完整，额度累计仅含已记录轮次，参考费用无法估算":"，历史轮次不完整，参考费用和额度累计无法估算":""}；它用于相对估算，不是 ChatGPT 账单。`;
+    $("metric-note").textContent=`参考费用按 API token 价格加权${summary?.approximate&&detailScope==="session"?"，历史轮次不完整，参考费用无法估算":""}；它用于相对估算，不是 ChatGPT 账单。`;
     const model=String(last?.model||session?.model||"unknown").toLowerCase();
     const modelCalibration=current.calibration?.models?.[model];
     const evidenceText=(window,key)=>{const own=modelCalibration?.[key];return `${window}：全局 ${current.calibration?.[key]?.samples||0} 个模型/重置周期组（当前模型 ${own?.samples||0} 组，有效权重 ${Number(own?.effectiveSamples||0).toFixed(2)}）`;};
@@ -263,7 +307,7 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
     $("reset-view").hidden=!resetPage;
     root.querySelector(".panel").hidden=!open;
     root.querySelector(".widget").setAttribute("aria-expanded",String(open));
-    side.shadowRoot.querySelector(".badge").textContent=`5h余 ${remaining(limits.primary)} · 周余 ${remaining(limits.secondary)}`;
+    side.shadowRoot.querySelector(".badge").textContent=`5h余 ${fiveRemaining} · 1w余 ${weekRemaining}`;
   }
 
   function placeMain() {
@@ -271,11 +315,11 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
     const composer=locateComposer();
     if (!composer) {host.hidden=true;window.__CODEX_USAGE_WIDGET_DEBUG__={status:"degraded",reason:"composer-not-found"};return;}
     if (watched!==composer.element) {sizeObserver.disconnect();watched=composer.element;sizeObserver.observe(watched);sizeObserver.observe(host);}
-    const result=place({composerRect:composer.rect,controlRects:buttons(composer.element).map(rect),normalWidth:360,compactWidth:150,viewportWidth:innerWidth});
+    const result=place({composerRect:composer.rect,controlRects:buttons(composer.element).map(rect),normalWidth:260,compactWidth:150,viewportWidth:innerWidth});
     if (!result.ok) {host.hidden=true;window.__CODEX_USAGE_WIDGET_DEBUG__={status:"degraded",reason:result.reason,composerStrategy:composer.strategy};return;}
-    host.hidden=false;host.dataset.compact=String(result.compact);host.dataset.narrow=String(result.maxWidth<255);
+    host.hidden=false;host.dataset.compact=String(result.compact);
     host.style.width=`${Math.floor(result.width)}px`;host.style.left=`${Math.round(result.left)}px`;
-    const h=rect(host).height||28;
+    const h=rect(host).height||44;
     host.style.top=`${Math.round(Math.max(8,Math.min(innerHeight-h-8,result.topCenter-h/2)))}px`;
     host.dataset.panelBelow=String(rect(host).top<Math.min(300,innerHeight*.75)+16);
     if (result.row.some((r)=>overlaps(rect(host),r))) {host.hidden=true;window.__CODEX_USAGE_WIDGET_DEBUG__={status:"degraded",reason:"control-collision"};return;}
@@ -389,7 +433,7 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
   ensure();
 }
 
-const helpers=`(${toolbarPlacement.toString()}),(${intersects.toString()}),(${messageMarker.toString()}),(${formatQuota.toString()}),(${detectPageSessionId.toString()}),(${resetAlert.toString()}),(${isOrdinaryChat.toString()}),(${isNewWorkChat.toString()}),(${detectAppMode.toString()})`;
+const helpers=`(${toolbarPlacement.toString()}),(${intersects.toString()}),(${messageMarker.toString()}),(${formatQuota.toString()}),(${formatRemaining.toString()}),(${conversationQuota.toString()}),(${detectPageSessionId.toString()}),(${resetAlert.toString()}),(${isOrdinaryChat.toString()}),(${isNewWorkChat.toString()}),(${detectAppMode.toString()})`;
 const serialize=(state)=>JSON.stringify(state).replaceAll("<","\\u003c");
 export function injectionSource(state) {return `(${bootstrap.toString()})(${serialize(state)},${helpers},${WIDGET_IMPLEMENTATION_VERSION},${JSON.stringify(WIDGET_DISPLAY_VERSION)})`;}
 export function updateSource(state) {const data=serialize(state);return `window.__codexUsageOverlay?.destroy();if(window.__codexUsageOverlayV2?.version!==${WIDGET_IMPLEMENTATION_VERSION})window.__codexUsageOverlayV2?.destroy();window.__codexUsageOverlayV2?window.__codexUsageOverlayV2.update(${data}):(${bootstrap.toString()})(${data},${helpers},${WIDGET_IMPLEMENTATION_VERSION},${JSON.stringify(WIDGET_DISPLAY_VERSION)})`;}

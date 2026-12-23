@@ -1,3 +1,5 @@
+import { conversationQuota, formatQuota, formatRemaining } from "./widget-overlay.mjs";
+
 export const dashboardHtml = `<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -30,6 +32,9 @@ dd { margin: 3px 0 0; font-variant-numeric: tabular-nums; font-size: 17px; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
 th, td { padding: 8px; text-align: left; border-bottom: 1px solid var(--border); }
 details summary { cursor: pointer; }
+#usage-details { margin-top: 16px; }
+#history .table { margin-top: 12px; }
+#quota-summary th:first-child { width: 40%; }
 @media (max-width: 660px) { .layout { grid-template-columns: 1fr; } #sessions { max-height: 210px; overflow: auto; } }
 </style>
 <header><h1>Codex 用量</h1><div class="secondary" id="limits">正在读取账户额度…</div></header>
@@ -37,37 +42,42 @@ details summary { cursor: pointer; }
 <aside><h2>最近会话</h2><form><input id="session-id" aria-label="会话 ID" placeholder="输入会话 ID" required><button>查询</button></form><div id="sessions"></div></aside>
 <article>
 <p id="status" role="status"></p>
-<section id="metadata" hidden><h2>会话用量</h2><p class="secondary" id="identity"></p><dl id="totals"></dl></section>
-<section id="history" hidden><h2>逐轮用量</h2><div class="table"><table><thead><tr><th>轮次</th><th>模型</th><th>Token</th><th>5 小时额度</th><th>每周额度</th></tr></thead><tbody id="turns"></tbody></table></div></section>
+<section id="metadata" hidden>
+<h2>会话额度耗用</h2>
+<div class="table"><table id="quota-summary"><thead><tr><th scope="col">范围</th><th scope="col">5h</th><th scope="col">1w</th></tr></thead><tbody>
+<tr><th scope="row" id="session-label">整个会话</th><td id="session-five"></td><td id="session-week"></td></tr>
+<tr><th scope="row" id="latest-label">上一轮</th><td id="latest-five"></td><td id="latest-week"></td></tr>
+</tbody></table></div>
+<p class="secondary" id="quota-scope">会话累计按完整额度窗口折算。</p>
+<details id="usage-details"><summary>会话 Token 与参考费用</summary><p class="secondary" id="identity"></p><dl id="totals"></dl></details>
+</section>
+<section id="history" hidden><details id="history-details"><summary>逐轮明细</summary><div class="table"><table><thead><tr><th>轮次</th><th>5h</th><th>1w</th></tr></thead><tbody id="turns"></tbody></table></div></details></section>
 </article>
 </main>
 <script src="/dashboard.js" defer></script>
 </html>`;
 
-function dashboard() {
+function dashboard(quotaText, remainingText, totalQuota) {
   const element = (id) => document.getElementById(id);
   const integer = new Intl.NumberFormat("zh-CN");
   const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
   const dateText = (date) => date ? new Date(date).toLocaleString() : "—";
   const numberText = (value) => value == null ? "—" : integer.format(value);
-  const quotaText = (estimate) => {
-    if (estimate?.percent == null) return "—";
-    return (estimate.source === "observed-lower-bound" ? "至少 " : "约 ") + decimal.format(estimate.percent) + "%";
-  };
-  const metrics = (summary, quota) => [
-    ["总 Token", (summary?.approximate ? "约 " : "") + numberText(summary?.totalTokens)],
+  const primaryQuota = (quota, windows) => quotaText(quota?.primary, windows?.primary, "5h");
+  const secondaryQuota = (quota, windows) => quotaText(quota?.secondary, windows?.secondary, "1w");
+  const metrics = (summary, model) => [
+    ["总 Token", summary?.totalTokens != null && summary.approximate ? "约 " + numberText(summary.totalTokens) : numberText(summary?.totalTokens)],
     ["未缓存输入", numberText(summary?.uncachedInputTokens)],
     ["缓存输入", numberText(summary?.cachedInputTokens)],
     ["缓存写入", numberText(summary?.cacheWriteInputTokens)],
     ["输出", numberText(summary?.outputTokens)],
     ["推理输出", numberText(summary?.reasoningOutputTokens)],
     ["缓存命中率", summary?.cacheHitRate == null ? "—" : decimal.format(summary.cacheHitRate * 100) + "%"],
-    ["参考消耗", summary?.referenceCost == null ? "—" : decimal.format(summary.referenceCost)],
-    ["5 小时额度", quotaText(quota?.primary)],
-    ["每周额度", quotaText(quota?.secondary)],
+    ["参考费用", summary?.referenceCost == null ? "—" : "$" + summary.referenceCost.toFixed(summary.referenceCost < 0.01 ? 4 : 3)],
+    ["模型", summary?.model || model || "—"],
   ];
-  function fillMetrics(list, summary, quota) {
-    list.replaceChildren(...metrics(summary, quota).map(([label, value]) => {
+  function fillMetrics(list, summary, model) {
+    list.replaceChildren(...metrics(summary, model).map(([label, value]) => {
       const entry = document.createElement("div");
       const title = document.createElement("dt");
       const content = document.createElement("dd");
@@ -114,12 +124,28 @@ function dashboard() {
     element("history").hidden = !session;
     element("status").textContent = session ? "" : selected ? "未找到这个会话。" : "等待本地会话记录。";
     if (!session) return;
-    const partial = session.quotaEstimate?.primary?.partialHistory || session.quotaEstimate?.secondary?.partialHistory;
-    element("identity").textContent = [session.model, session.cwd, session.sessionId, partial ? "额度估算仅覆盖已记录轮次" : null]
-      .filter(Boolean).join(" · ");
-    fillMetrics(element("totals"), session.usageSummary, session.quotaEstimate);
-    const rows = [...session.turns].reverse().map((turn) => ({ turn, active: false }));
-    if (session.activeTurn) rows.unshift({ turn: session.activeTurn, active: true });
+    const windows = session.quotaWindows;
+    const activeTurn = session.activeTurn;
+    const quota = totalQuota(session.quotaEstimate, activeTurn, windows);
+    const turns = session.turns || [];
+    const latestQuota = (activeTurn || turns.at(-1))?.quotaEstimate;
+    const partial = [quota?.primary, quota?.secondary]
+      .some((estimate) => estimate?.partialHistory || estimate?.scope === "recorded-turns");
+    const excludesActive = [quota.primary, quota.secondary].some((estimate) => estimate?.excludesActive);
+    element("session-label").textContent = partial || excludesActive ? "会话累计" : "整个会话";
+    element("session-five").textContent = primaryQuota(quota, windows);
+    element("session-week").textContent = secondaryQuota(quota, windows);
+    element("latest-label").textContent = activeTurn ? "本轮（运行中）" : "上一轮";
+    element("latest-five").textContent = primaryQuota(latestQuota, windows);
+    element("latest-week").textContent = secondaryQuota(latestQuota, windows);
+    element("quota-scope").textContent = [
+      partial ? "会话累计仅含已记录用量，按完整额度窗口折算。" : "会话累计按完整额度窗口折算。",
+      excludesActive ? "部分窗口的会话累计尚未计入本轮。" : "",
+    ].filter(Boolean).join(" ");
+    element("identity").textContent = [session.cwd, session.sessionId].filter(Boolean).join(" · ");
+    fillMetrics(element("totals"), session.usageSummary, session.model);
+    const rows = [...turns].reverse().map((turn) => ({ turn, active: false }));
+    if (activeTurn) rows.unshift({ turn: activeTurn, active: true });
     const expanded = new Set([...element("turns").querySelectorAll("details[open]")].map((item) => item.dataset.id));
     element("turns").replaceChildren(...rows.map(({ turn, active }) => {
       const row = document.createElement("tr");
@@ -129,11 +155,10 @@ function dashboard() {
       const title = document.createElement("summary");
       title.textContent = active ? "运行中" : dateText(turn.completedAt);
       const list = document.createElement("dl");
-      fillMetrics(list, turn.usageSummary, turn.quotaEstimate);
+      fillMetrics(list, turn.usageSummary, turn.model);
       details.append(title, list);
       row.insertCell().append(details);
-      for (const value of [turn.model || "—", numberText(turn.usageSummary?.totalTokens),
-        quotaText(turn.quotaEstimate?.primary), quotaText(turn.quotaEstimate?.secondary)]) row.insertCell().textContent = value;
+      for (const value of [primaryQuota(turn.quotaEstimate, windows), secondaryQuota(turn.quotaEstimate, windows)]) row.insertCell().textContent = value;
       return row;
     }));
   }
@@ -183,9 +208,10 @@ function dashboard() {
     if (Date.now() - lastLimitsAt < 60_000) return;
     lastLimitsAt = Date.now();
     try {
-      const { limits } = await request("/api/limits");
-      const remaining = (window) => window?.usedPercent == null ? "—" : decimal.format(100 - window.usedPercent) + "%";
-      element("limits").textContent = "剩余额度 · 5 小时 " + remaining(limits?.primary) + " · 每周 " + remaining(limits?.secondary);
+      const { limits, quotaWindows } = await request("/api/limits");
+      const five = remainingText(limits?.primary, quotaWindows?.primary, "5h");
+      const week = remainingText(limits?.secondary, quotaWindows?.secondary, "1w");
+      element("limits").textContent = "账户剩余 · 5h " + five + " · 1w " + week;
     } catch {
       element("limits").textContent = "暂时无法读取账户额度";
     }
@@ -201,4 +227,4 @@ function dashboard() {
   void refreshLimits();
   setInterval(() => { void refresh(); void refreshLimits(); }, 5000);
 }
-export const dashboardScript = "(" + dashboard.toString() + ")();";
+export const dashboardScript = "(" + dashboard.toString() + ")(" + formatQuota.toString() + "," + formatRemaining.toString() + "," + conversationQuota.toString() + ");";

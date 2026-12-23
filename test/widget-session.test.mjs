@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { messageMarker, detectPageSessionId, detectAppMode, isOrdinaryChat, isNewWorkChat, updateSource, formatQuota, resetAlert, WIDGET_DISPLAY_VERSION, WIDGET_IMPLEMENTATION_VERSION } from "../src/widget-overlay.mjs";
+import { messageMarker, detectPageSessionId, detectAppMode, isOrdinaryChat, isNewWorkChat, updateSource, conversationQuota, formatQuota, formatRemaining, resetAlert, WIDGET_DISPLAY_VERSION, WIDGET_IMPLEMENTATION_VERSION } from "../src/widget-overlay.mjs";
 import { isCodexAppTarget } from "../src/cdp-client.mjs";
 
 test("app mode uses the visible switch and ignores cached hidden views", () => {
@@ -207,4 +207,38 @@ test("session hints are compact hover markers instead of inline sentences", () =
   assert.doesNotMatch(usageMarkup, /（完整窗口等值）/);
   assert.match(source, /id="session-values"/);
   assert.match(source, /\$\("session-partial-mark"\)\.hidden=!partialHistory/);
+});
+
+
+test("quota windows distinguish unlimited, unknown, explicit zero and a measured lower bound", () => {
+  assert.equal(formatQuota({ percent: 12 }, "unlimited"), "无 5h 限制");
+  assert.equal(formatQuota(null, "unknown"), "未知");
+  assert.equal(formatQuota({ percent: 2, source: "observed-lower-bound" }), "至少 2.00%");
+  assert.equal(formatRemaining({ usedPercent: 3 }, "unknown", "5h"), "未知");
+  assert.equal(formatRemaining(null, "unlimited", "5h"), "无 5h 限制");
+  assert.equal(formatRemaining({ usedPercent: null }, undefined, "5h"), "--");
+  assert.equal(formatRemaining({ usedPercent: 0 }, "available", "5h"), "100%");
+});
+
+test("conversation totals combine compatible live and recorded windows without inventing missing usage", () => {
+  const history = { primary: { percent: 102, source: "calibrated" }, secondary: { percent: 3, partialHistory: true } };
+  const turn = { quotaEstimate: { primary: { percent: 0.5, source: "calibrated" } } };
+  assert.deepEqual(conversationQuota(history, turn), {
+    primary: { percent: 102.5, source: "calibrated" },
+    secondary: { percent: 3, partialHistory: true, excludesActive: true },
+  });
+  assert.equal(conversationQuota(null, turn).primary, undefined);
+  assert.deepEqual(conversationQuota(history, null), history);
+  assert.deepEqual(conversationQuota(history, turn, { primary: "unlimited" }).primary, history.primary);
+});
+
+test("the compact widget includes both quota rows and puts token metrics in expandable details", () => {
+  const source = updateSource({});
+  assert.doesNotThrow(() => new Function(source));
+  const button = source.slice(source.indexOf('<button class="widget"'), source.indexOf('<section class="panel"'));
+  for (const id of ["pill-session-five", "pill-session-week", "pill-turn-five", "pill-turn-week"]) {
+    assert.ok(button.includes('id="' + id + '"'));
+  }
+  assert.doesNotMatch(button, /metric-total|metric-cost/);
+  assert.match(source, /<details class="usage-details">.*?id="metric-cost".*?<\/details>/s);
 });

@@ -3,12 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { enqueueHookEvent } from "../src/hook-queue.mjs";
 import { drainHookEvents } from "../src/hook-queue-consumer.mjs";
 import { startHookServer } from "../src/hook-server.mjs";
 import { StateStore } from "../src/state-store.mjs";
+import { dashboardHtml, dashboardScript } from "../src/usage-dashboard.mjs";
 import { createUsageAnalysis, normalizeAccountLimits } from "../src/usage-analysis.mjs";
 
 const sessionId = "4ddff8bd-2e34-4096-89ab-5a85c911e305";
@@ -107,4 +109,61 @@ test("records a Stop with the backend closed, then serves its usage and an older
     if (server) await new Promise((resolve) => server.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("dashboard renders live and historical quota before token details", async () => {
+  const html = dashboardHtml.slice(dashboardHtml.indexOf('<section id="metadata"'));
+  assert.match(html, /id="session-five".*?id="latest-week".*?<details id="usage-details">.*?id="totals"/s);
+  assert.match(html, /<details id="history-details">.*?id="turns"/s);
+
+  const nodes = new Map();
+  const node = () => ({
+    dataset: {}, children: [], textContent: "",
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    insertCell() { const cell = node(); this.append(cell); return cell; },
+    querySelectorAll(selector) { return this.children.filter((child) => selector === "button" && child.dataset.id); },
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+  });
+  const get = (id) => {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  };
+  const activeTurn = { turnId: "active", quotaEstimate: { secondary: { percent: 1, source: "observed-lower-bound" } } };
+  const session = {
+    sessionId, quotaWindows: { primary: "unlimited", secondary: "available" },
+    quotaEstimate: { secondary: { percent: 9, partialHistory: true } },
+    usageSummary: { totalTokens: 0, approximate: true },
+    activeTurn, turns: [{ turnId, quotaEstimate: { secondary: { percent: 2 } } }],
+  };
+  const responses = {
+    "/api/sessions": { sessions: [{ sessionId }] },
+    ["/api/session?id=" + sessionId]: session,
+    "/api/limits": { limits: { secondary: { usedPercent: 23 } }, quotaWindows: session.quotaWindows },
+  };
+  let refresh;
+  runInNewContext(dashboardScript, {
+    document: { getElementById: get, createElement: node, querySelector: node },
+    URLSearchParams, location: { search: "" },
+    fetch: async (url) => ({ ok: true, json: async () => responses[url] }),
+    setInterval: (callback) => { refresh = callback; },
+  });
+  await new Promise(setImmediate);
+  assert.equal(get("session-five").textContent, "无 5h 限制");
+  assert.equal(get("session-week").textContent, "估算下限 10.0%");
+  assert.equal(get("latest-label").textContent, "本轮（运行中）");
+  assert.equal(get("latest-week").textContent, "至少 1.00%");
+  assert.match(get("quota-scope").textContent, /仅含已记录用量/);
+  assert.match(get("limits").textContent, /无 5h 限制.*77%/);
+  assert.equal(get("totals").children[0].children[1].textContent, "约 0");
+
+  session.activeTurn = null;
+  delete session.quotaWindows;
+  refresh();
+  await new Promise(setImmediate);
+  assert.equal(get("session-five").textContent, "--");
+  assert.equal(get("latest-label").textContent, "上一轮");
+  assert.equal(get("latest-week").textContent, "约 2.00%");
 });
