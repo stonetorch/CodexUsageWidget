@@ -14,11 +14,23 @@ type ListedSession = {
 type Detail = Metrics & {
   sessionId: string;
   model?: string | null;
+  title?: string | null;
+  preview?: {
+    firstQuestion?: string | null;
+    latestAnswer?: string | null;
+    first?: TurnPreview | null;
+    last?: TurnPreview | null;
+  } | null;
   activeTurn?: Metrics | null;
   turns: Metrics[];
   quotaWindows?: SessionRow["windows"];
   conversationQuotaEstimate?: SessionRow["conversationQuotaEstimate"];
 };
+type TurnPreview = { question?: string | null; answer?: string | null };
+
+function previewText(value: unknown): string | null {
+  return typeof value === "string" ? value.trim() || null : null;
+}
 
 class ApiError extends Error {}
 class BackendUnavailable extends Error {}
@@ -87,7 +99,7 @@ async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal)
   const rows = await Promise.all(sorted.slice(index * PAGE_SIZE, (index + 1) * PAGE_SIZE).map(async (session) => {
     let detail: Detail | null = null;
     try {
-      const dto = await get("/api/session", { id: session.sessionId, recover: "1" }, signal);
+      const dto = await get("/api/session", { id: session.sessionId, recover: "1", preview: "1" }, signal);
       if (dto?.sessionId === session.sessionId && Array.isArray(dto.turns) && inWorkspace(dto.cwd, workspace.path)) {
         detail = dto;
       }
@@ -95,11 +107,14 @@ async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal)
       // A missing or stale detail must not hide the rest of the workspace's sessions.
     }
     const turn = detail?.activeTurn ?? detail?.turns.at(-1);
+    const preview = detail?.preview;
     return {
       id: session.sessionId,
       model: detail?.model ?? session.model ?? null,
       updatedAt: session.updatedAt ?? null,
-      title: links.get(session.sessionId) ?? null,
+      title: previewText(preview?.firstQuestion) ?? previewText(preview?.first?.question)
+        ?? previewText(detail?.title) ?? previewText(links.get(session.sessionId)) ?? previewText(preview?.last?.question),
+      reply: previewText(preview?.latestAnswer) ?? previewText(preview?.last?.answer) ?? previewText(preview?.first?.answer),
       linked: links.has(session.sessionId),
       running: detail ? !!detail.activeTurn : !!session.running,
       windows: detail?.quotaWindows ?? {},

@@ -8,7 +8,8 @@ export const example = {
   pages: 1,
   rows: [
     {
-      id: "active", title: "编写测试", model: "gpt-6.1-sol", updatedAt: null, linked: true,
+      id: "active", title: "为侧栏编写测试", reply: "已验证会话摘要和配额。", model: "gpt-6.1-sol",
+      updatedAt: new Date(Date.now() - 135 * 60_000).toISOString(), linked: true,
       running: true, failed: false, windows: { primary: "unlimited", secondary: "available" },
       usageSummary: { totalTokens: 2000, cachedInputTokens: 1000 },
       quotaEstimate: { primary: { percent: 35 }, secondary: { percent: 2.75 } },
@@ -18,13 +19,16 @@ export const example = {
       },
     },
     {
-      id: "history", title: null, model: null, updatedAt: null, linked: false, running: false,
+      id: "history", title: "检查历史会话",
+      reply: "已对照会话日志确认标题和模型。已核对当前轮次的额度估算，并验证历史摘要在侧栏缩窄时依然可读。".repeat(3)
+        + "超出摘要范围的后续内容。",
+      model: null, updatedAt: null, linked: false, running: false,
       failed: false, windows: { primary: "unknown", secondary: "available" },
       turn: { quotaEstimate: { primary: { percent: 3.4, partialHistory: true }, secondary: { percent: 0 } } },
       conversationQuotaEstimate: { secondary: { percent: 128.4 } },
     },
     {
-      id: "pending", title: null, model: null, updatedAt: null, linked: false,
+      id: "pending", title: null, reply: null, model: null, updatedAt: null, linked: false,
       running: false, failed: false, windows: { secondary: "available" }, turn: null,
     },
   ],

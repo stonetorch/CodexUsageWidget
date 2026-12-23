@@ -49,10 +49,18 @@ function extractAssistantText(item) {
   return null;
 }
 
-function extractUserText(item) {
+function extractUserText(item, { preview = false } = {}) {
   if (item?.type !== "response_item" || item.payload?.type !== "message" || item.payload.role !== "user") return null;
   return (Array.isArray(item.payload.content) ? item.payload.content : []).filter((part) => part?.type === "input_text" || part?.type === "text")
-    .map((part) => part.text || "").join("\n").trim() || null;
+    .map((part) => part.text || "")
+    .filter((text) => !preview || !isInjectedUserContext(text))
+    .join("\n").trim() || null;
+}
+
+function isInjectedUserContext(text) {
+  const value = text.trim();
+  return /^<(environment_context|subagent_notification)>[\s\S]*<\/\1>$/u.test(value)
+    || /^# AGENTS\.md(?: [^\r\n]*)?\s+<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/u.test(value);
 }
 
 function entryTimestamp(entry) {
@@ -137,6 +145,8 @@ export async function readTranscriptPreview(filePath, sessionId) {
   let verified = false;
   let first = null;
   let last = null;
+  let firstQuestion = null;
+  let latestAnswer = null;
   let turn = null;
   function finishTurn() {
     if (!turn) return;
@@ -161,21 +171,28 @@ export async function readTranscriptPreview(filePath, sessionId) {
         turn = { turnId: id, question: null, answer: null, running: true };
       }
       if (!turn) continue;
-      const question = previewText(extractUserText(entry) ?? (taskEvent(entry, "user_message") ? payload.message : null), 160);
-      if (question) turn.question = question;
+      const question = previewText(extractUserText(entry, { preview: true })
+        ?? (taskEvent(entry, "user_message") ? payload.message : null), 160);
+      if (question) {
+        firstQuestion ??= question;
+        turn.question = question;
+      }
       const completion = (taskEvent(entry, "task_complete") || taskEvent(entry, "turn_aborted")) && (!id || id === turn.turnId);
       const answer = previewText(
         (completion ? payload.last_agent_message : null)
         ?? (taskEvent(entry, "agent_message") && payload.phase !== "commentary" ? payload.message : null)
         ?? (payload?.phase !== "commentary" ? extractAssistantText(entry) : null), 220);
-      if (answer) turn.answer = answer;
+      if (answer) {
+        latestAnswer = answer;
+        turn.answer = answer;
+      }
       if (completion) {
         turn.running = false;
         finishTurn();
       }
     }
     finishTurn();
-    return verified ? { first, last: first?.turnId === last?.turnId ? null : last } : null;
+    return verified ? { firstQuestion, latestAnswer, first, last: first?.turnId === last?.turnId ? null : last } : null;
   } finally {
     lines.close();
     input.destroy();

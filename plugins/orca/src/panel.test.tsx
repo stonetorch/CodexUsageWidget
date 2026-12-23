@@ -7,24 +7,41 @@ test("shows quota bounds, history with an unknown window, and the active turn's 
   const view = await mount(panel, { host });
   try {
     const tree = JSON.stringify(view.tree());
+    const updatedAt = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" })
+      .format(new Date(example.rows[0].updatedAt!));
     for (const text of [
-      "会话合计（不含进行中的轮次）", "会话用量（不含进行中的轮次）", '"会话合计"', "当前轮", "上一轮",
+      "为侧栏编写测试", "已验证会话摘要和配额。", "Codex · 2 小时前 · gpt-6.1-sol", "未命名会话",
+      "会话合计（不含进行中的轮次）", '"会话合计"', "当前轮", "上一轮",
       "无 5h 窗口", "窗口未知", "待估算", "≈2.75%", "≥0.5%", "≈3.4%（已记录轮次）", "用量详情",
     ]) {
       assert.ok(tree.includes(text), text);
     }
+    assert.ok(tree.includes("已对照会话日志确认标题和模型"));
+    assert.ok(tree.includes("…"));
+    assert.ok(!tree.includes("超出摘要范围"));
+    assert.equal(view.find({ type: "Text", text: "为侧栏编写测试" })?.props.truncate, true);
+    assert.equal(view.find({ type: "Text", text: "为侧栏编写测试" })?.props.weight, "semibold");
+    assert.equal(view.findAll({ type: "Separator" }).length, example.rows.length);
+    const running = view.findAll({ type: "Text", text: "◯" });
+    assert.equal(running.length, 1);
+    assert.equal(running[0].props.tone, "warning");
+    assert.equal(view.find({ type: "Text", text: "智能体：" })?.props.weight, "medium");
     assert.ok(!tree.includes("35%"));
     assert.ok(!tree.includes("0.51%"));
     assert.ok(!tree.includes("≈0.5%"));
     assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [2.75, 0.5, 100, 3.4, 0]);
     assert.ok(view.find({ type: "Progress", label: "会话合计 1w ≈128.4%" }));
     assert.equal(view.find({ type: "Text", text: "Orca 已关联" }), null);
-    assert.equal(view.find({ type: "Text", text: "gpt-6.1-sol" }), null);
+    assert.equal(view.find({ type: "Text", text: "会话 ID active" }), null);
     assert.equal(view.find({ type: "Text", text: "Token 合计" }), null);
-    await view.toggle(view.findAll({ type: "Collapsible", label: "用量详情" })[0]);
+    await view.press({ type: "IconButton", label: "展开用量详情：为侧栏编写测试" });
     assert.ok(view.find({ type: "Text", text: "Orca 已关联" }));
-    assert.ok(view.find({ type: "Text", text: "gpt-6.1-sol" }));
+    assert.ok(view.find({ type: "Text", text: "会话 ID active" }));
+    assert.ok(view.find({ type: "Text", text: `更新时间 ${updatedAt}` }));
     assert.ok(view.find({ type: "Text", text: "Token 合计" }));
+    assert.equal(view.find({ type: "Text", text: "会话 ID history" }), null);
+    await view.press({ type: "IconButton", label: "收起用量详情：为侧栏编写测试" });
+    assert.equal(view.find({ type: "Text", text: "Token 合计" }), null);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.refusals, []);
   } finally {

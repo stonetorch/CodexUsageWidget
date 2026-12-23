@@ -233,13 +233,19 @@ test("conversation totals combine compatible live and recorded windows without i
   assert.deepEqual(conversationQuota(history, turn, { primary: "unlimited" }).primary, history.primary);
 });
 
-test("the compact widget includes both quota rows and puts token metrics in expandable details", () => {
+test("the toolbar stays one line and puts token metrics in expandable details", () => {
   const source = updateSource({});
   assert.doesNotThrow(() => new Function(source));
   const button = source.slice(source.indexOf('<button class="widget"'), source.indexOf('<section class="panel"'));
-  for (const id of ["pill-session-five", "pill-session-week", "pill-turn-five", "pill-turn-week"]) {
-    assert.ok(button.includes('id="' + id + '"'));
-  }
+  assert.match(button, /id="five">5h --.*·.*id="week">周 --.*·.*class="last" id="last">上轮 --.*class="tail"/);
+  assert.ok(source.includes('5h余 ${fiveRemaining}'));
+  assert.ok(source.includes('周余 ${weekRemaining}'));
+  assert.ok(source.includes('turnLabel=active?"本轮":"上轮"'));
+  assert.ok(source.includes('${turnLabel} ${pair(turnQuota)}'));
+  assert.match(source, /\.widget\{[^}]*;height:28px;[^}]*white-space:nowrap/);
+  assert.ok(source.includes("host.dataset.narrow=String(result.maxWidth<255)"));
+  assert.ok(source.includes(":host([data-narrow=true]) .last{display:none}"));
+  assert.doesNotMatch(button, /window-label|耗用/);
   assert.doesNotMatch(button, /metric-total|metric-cost/);
   assert.match(source, /<details class="usage-details">.*?id="metric-cost".*?<\/details>/s);
 });

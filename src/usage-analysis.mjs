@@ -5,6 +5,7 @@ import { usageView } from "./quota-estimator.mjs";
 import { normalizeRateLimitsResult } from "./transcript.mjs";
 import { recoverRecentTranscripts } from "./transcript-recovery.mjs";
 import { createSessionPreviews } from "./session-preview.mjs";
+import { readReviewSessionIds } from "./review-sessions.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -113,9 +114,9 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
       return result.status === "matched" && result.reason === "turnId"
         ? { ...result, status: "candidate", reason: "retained_history_only", sessionId: null } : result;
     },
-    listSessions({ cwd } = {}) {
+    async listSessions({ cwd } = {}) {
       const state = snapshot();
-      return sessionIds(state)
+      const sessions = sessionIds(state)
         .map((id) => {
           const session = sessionRecord(state, id);
           return {
@@ -129,6 +130,8 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
         })
         .filter((session) => cwd == null || withinWorkspace(session.cwd, cwd))
         .sort((left, right) => String(right.updatedAt || "").localeCompare(String(left.updatedAt || "")));
+      const reviews = await readReviewSessionIds(sessions.map(({ sessionId }) => sessionId), transcriptRoot);
+      return sessions.filter(({ sessionId }) => !reviews.has(sessionId));
     },
     session(sessionId, { recover = false, compareQuota = false } = {}) {
       const { state, record } = findSession(sessionId, recover);

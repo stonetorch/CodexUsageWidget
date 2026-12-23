@@ -25,12 +25,23 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
     }
     assert.equal(url.pathname, "/api/session");
     assert.equal(url.searchParams.get("recover"), "1");
+    assert.equal(url.searchParams.get("preview"), "1");
     const sessionId = url.searchParams.get("id");
     return Response.json({
       sessionId, cwd, usageSummary: { totalTokens: 100 },
       activeTurn: sessionId === "active" ? { usageSummary: { totalTokens: 3 } } : null,
       turns: [{ usageSummary: { totalTokens: 1 } }, { usageSummary: { totalTokens: 2 } }],
       quotaWindows: { primary: "unlimited", secondary: "available" },
+      title: "索引标题",
+      preview: sessionId === "active" ? {
+        firstQuestion: "首条提示词",
+        latestAnswer: "中间轮次的回复",
+        first: { question: "首轮内更新后的提示词", answer: "首轮回复" },
+        last: { question: "继续处理", answer: " " },
+      } : {
+        first: { answer: "首轮回复" },
+        last: { answer: "最新回复" },
+      },
     });
   };
   const host = mockHost({ capabilities, results: {
@@ -50,6 +61,9 @@ test("scopes lookup, matches only exact Orca IDs, and returns active and last-tu
       ["active", true, true, 3], ["history", false, false, 2],
     ]);
     assert.equal(result.rows[0].windows.primary, "unlimited");
+    assert.deepEqual(result.rows.map(({ title, reply }) => [title, reply]), [
+      ["首条提示词", "中间轮次的回复"], ["索引标题", "最新回复"],
+    ]);
     assert.equal(urls.length, 3);
     assert.deepEqual(worker.refusals, []);
   } finally {

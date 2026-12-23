@@ -1,6 +1,6 @@
 # Orca Desktop · Codex 用量
 
-面板位于 Orca 右侧活动栏，按当前本地工作区及其子目录列出 Codex 历史和活跃会话。每条会话用进度条和百分比显示会话合计及当前轮或上一轮的 5h 和 1w 配额占用。会话合计可能涵盖多个额度周期，超过 100% 时进度条填满，旁边仍显示实际估值。模型、更新时间、会话关联和 Token 明细可在「用量详情」中查看。“无 5h 窗口”来自后端的 `quotaWindows.primary = "unlimited"`。窗口状态未知与窗口存在但尚无估值分别显示。
+面板位于 Orca 右侧活动栏，按当前本地工作区及其子目录列出 Codex 历史和活跃会话。每条会话用进度条和百分比显示会话合计及当前轮或上一轮的 5h 和 1w 配额占用。会话合计可能涵盖多个额度周期，超过 100% 时进度条填满，旁边仍显示实际估值。会话卡片依次显示首条提示词、最近可用的智能体回复摘要、模型、更新时间和用量。会话 ID、关联状态和 Token 明细可在「用量详情」中查看。“无 5h 窗口”来自后端的 `quotaWindows.primary = "unlimited"`。窗口状态未知与窗口存在但尚无估值分别显示。
 
 ## 安装和启动
 
@@ -15,7 +15,7 @@
 - Orca 1.4.312 随应用分发的 `shared/plugins/contributions/plugin-contribution-points.js` 将 `contributes.panels` 定义为侧栏面板，列出的扩展点中没有聊天内嵌槽位。随附的 `orca-host.d.ts` 和 `orca.d.ts` 提供工作区焦点和代理状态，未提供聊天焦点或对应会话 ID。因此可在聊天旁同时打开右侧的 **Codex 用量** 面板，查看活跃和已关联的会话。 [Orca 插件 Manifest](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-manifest.md) · [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
 - Orca 1.4.312 的 `orca plugin create --template worker-panel` 和生成的 `orca/host`、`orca/worker` 类型提供 `contributes.panels`、组件 UI、`plugin.request` 和 `orca.panels.handle`。请求由 Orca 在其受信任 Node 进程中转交本插件 worker。worker 仅向固定的 `http://127.0.0.1:47839` 发 GET 请求，拒绝重定向，依赖后端保持回环监听。页面不用浏览器跨域请求，也无需 CORS 配置。启动由上面的命令完成。 [Orca 插件编写指南](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md)
 - worker 通过 `workspace.readContext` 的 `workspaceId` 精确匹配 `workspace.list` 的工作区及路径。没有可确认的路径时显示状态。远程工作区不查询这台机器上的后端。
-- 列表使用 `GET /api/sessions?cwd=...`，详情使用 `GET /api/session?id=...&recover=1`。运行中由后端报告的活跃轮次识别。仅当同一工作区的 `agents.list` 返回 Codex 代理且其 `sessionId` 与某会话完全相同，才显示 Orca 关联和代理标题。公开 SDK 提供工作区的代理列表，未提供聚焦的 Codex 聊天 ID。没有匹配时仍显示会话列表。 [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
+- 列表使用 `GET /api/sessions?cwd=...`，详情使用 `GET /api/session?id=...&recover=1&preview=1`。运行中由后端报告的活跃轮次识别。仅当同一工作区的 `agents.list` 返回 Codex 代理且其 `sessionId` 与某会话完全相同，才显示 Orca 关联，并可在缺少对话提示词和后端标题时使用代理标题。公开 SDK 提供工作区的代理列表，未提供聚焦的 Codex 聊天 ID。没有匹配时仍显示会话列表。 [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
 
 ## 验证
 

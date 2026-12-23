@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,12 +16,19 @@ import { createUsageAnalysis, normalizeAccountLimits } from "../src/usage-analys
 
 const sessionId = "4ddff8bd-2e34-4096-89ab-5a85c911e305";
 const olderId = "4ddff8bd-2e34-4096-89ab-5a85c911e306";
+const reviewId = "4ddff8bd-2e34-4096-89ab-5a85c911e307";
+const legacyReviewId = "4ddff8bd-2e34-4096-89ab-5a85c911e308";
 const turnId = "first-turn";
 
 function writeTranscript(filename, id) {
   const entries = [
     { type: "session_meta", payload: { id, cwd: "C:/workspace" } },
     { type: "turn_context", payload: { turn_id: turnId, model: "gpt-6-sol" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [
+      { type: "input_text", text: "# AGENTS.md instructions for C:/workspace\n\n<INSTRUCTIONS>仓库说明</INSTRUCTIONS>" },
+      { type: "input_text", text: "# AGENTS.md instructions\n\n<INSTRUCTIONS>工作区说明</INSTRUCTIONS>" },
+      { type: "input_text", text: "<environment_context>自动注入的上下文</environment_context>" },
+    ] } },
     { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: " <img src=x>\n" + "😀".repeat(200) }] } },
     { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "处理中" }] } },
     { type: "token_usage_record", payload: { turn_id: turnId, turn_token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } },
@@ -70,6 +78,18 @@ test("records a Stop with the backend closed, then serves its usage and an older
     ].join("\n"));
 
     const analysis = createUsageAnalysis(store, { transcriptRoot: directory });
+    const database = new DatabaseSync(path.join(directory, "state_5.sqlite"));
+    try {
+      database.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, thread_source TEXT)");
+      const insert = database.prepare("INSERT INTO threads VALUES (?, ?, ?)");
+      insert.run(sessionId, "vscode", "user");
+      insert.run(reviewId, "vscode", "guardian_review");
+      insert.run(legacyReviewId, JSON.stringify({ subagent: { other: "guardian" } }), "subagent");
+    } finally {
+      database.close();
+    }
+    store.setActiveTurn(reviewId, { turnId, cwd: "C:/workspace", model: "gpt-6-sol" });
+    store.setActiveTurn(legacyReviewId, { turnId, cwd: "C:/workspace", model: "codex-auto-review" });
     let activated = false;
     server = startHookServer({
       port: 0, store, dashboard: {
@@ -87,11 +107,14 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.deepEqual(sessions.map((session) => session.sessionId), [sessionId]);
     assert.equal(Object.hasOwn(sessions[0], "title"), false);
     const titled = await (await fetch(base + "/api/sessions?preview=1")).json();
+    assert.deepEqual(titled.sessions.map((session) => session.sessionId), [sessionId]);
     assert.equal(titled.sessions[0].title, "排查本地用量");
     const inWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("c:\\WORKSPACE"))).json();
     assert.deepEqual(inWorkspace.sessions.map((session) => session.sessionId), [sessionId]);
     const outsideWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("C:/work"))).json();
     assert.deepEqual(outsideWorkspace.sessions, []);
+    const review = await (await fetch(base + "/api/session?id=" + reviewId)).json();
+    assert.equal(review.sessionId, reviewId);
     const session = await (await fetch(base + "/api/session?id=" + sessionId)).json();
     assert.deepEqual(session.quotaWindows, { primary: "unknown", secondary: "unknown" });
     assert.equal(session.usageSummary.totalTokens, 110);
@@ -108,10 +131,14 @@ test("records a Stop with the backend closed, then serves its usage and an older
     const identity = await (await fetch(previewUrl)).json();
     assert.equal(identity.title, "排查本地用量");
     assert.deepEqual(identity.preview, {
+      firstQuestion: "<img src=x> " + "😀".repeat(147) + "…",
+      latestAnswer: "答".repeat(219) + "…",
       first: { turnId, question: "<img src=x> " + "😀".repeat(147) + "…", answer: "答".repeat(219) + "…", running: false },
       last: null,
     });
     const active = [
+      { type: "turn_context", payload: { turn_id: "middle" } },
+      { type: "event_msg", payload: { type: "task_complete", last_agent_message: "第二轮回复" } },
       { type: "event_msg", payload: { type: "task_started", turn_id: "active" } },
       { type: "event_msg", payload: { type: "user_message", message: "继续检查" } },
       { type: "turn_context", payload: { turn_id: "active" } },
@@ -120,6 +147,8 @@ test("records a Stop with the backend closed, then serves its usage and an older
     fs.appendFileSync(transcript, "\n" + active.map((entry) => JSON.stringify(entry)).join("\n") + '\n{"partial":');
     const updated = await (await fetch(previewUrl)).json();
     assert.deepEqual(updated.preview.first, identity.preview.first);
+    assert.equal(updated.preview.firstQuestion, identity.preview.firstQuestion);
+    assert.equal(updated.preview.latestAnswer, "第二轮回复");
     assert.deepEqual(updated.preview.last, { turnId: "active", question: "继续检查", answer: null, running: true });
     store.setLimits(normalizeAccountLimits({
       limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080 }, secondary: null,
@@ -141,7 +170,7 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.equal((await resolve({ sessionId })).sessionId, sessionId);
     const ambiguous = await resolve({ turnId });
     assert.equal(ambiguous.status, "ambiguous");
-    assert.deepEqual(ambiguous.candidates, [sessionId, olderId]);
+    assert.deepEqual(ambiguous.candidates, [sessionId, olderId, reviewId, legacyReviewId]);
     assert.equal((await resolve({ cwd: "C:/workspace" })).sessionId, null);
     assert.equal((await resolve({ sessionId: olderId, model: "unrelated" })).status, "conflict");
     assert.equal((await fetch(base + "/api/sessions", { headers: { origin: "https://example.net" } })).status, 403);

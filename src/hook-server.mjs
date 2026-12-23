@@ -106,7 +106,7 @@ async function serveDashboard(request, response, dashboard, store) {
   }
   if (url.pathname === "/api/sessions") {
     dashboard.onView();
-    let sessions = dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") });
+    let sessions = await dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") });
     if (url.searchParams.get("preview") === "1") {
       const titles = await dashboard.analysis.sessionTitles();
       sessions = sessions.map((session) => ({ ...session, title: titles.get(session.sessionId) ?? null }));

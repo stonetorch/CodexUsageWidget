@@ -1,11 +1,12 @@
 import {
-  atom, Badge, Button, Card, Collapsible, Heading, IconButton, on, plugin, read, Row, set,
-  Progress, Stack, Text, type PanelContext,
+  atom, Badge, Button, Heading, IconButton, on, plugin, read, Row, set,
+  Progress, Separator, Stack, Text, update, type PanelContext,
 } from "orca";
 import type { Metrics, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
 
 const snapshot = atom<Snapshot | null>(null);
 const refreshing = atom(false);
+const expandedSessions = atom<ReadonlySet<string>>(new Set());
 const messages = {
   "no-workspace": "请在 Orca 中打开一个工作区。",
   "unmapped-workspace": "Orca 未提供可确认的工作区路径。",
@@ -24,7 +25,31 @@ const fields: [keyof Usage, string][] = [
 const count = new Intl.NumberFormat("zh-CN");
 const percent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const timestamp = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+const graphemes = new Intl.Segmenter("zh-CN");
 let requestRefresh: (page?: number, clear?: boolean) => Promise<void>;
+
+function relativeTime(when: number, now: number): string {
+  const minutes = Math.floor((now - when) / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  return months < 12 ? `${months} 个月前` : `${Math.floor(months / 12)} 年前`;
+}
+
+function replyPreview(reply: string): string {
+  // The SDK only supports single-line clipping. Budget roughly two lines at normal sidebar width.
+  const text = reply.replace(/\s+/gu, " ").trim();
+  let width = 0;
+  for (const { segment, index } of graphemes.segment(text)) {
+    width += /^[\u0020-\u007e]$/u.test(segment) ? 1 : 2;
+    if (width > 116) return text.slice(0, index).trimEnd() + "…";
+  }
+  return text;
+}
 
 export function setup(ctx: PanelContext): () => void {
   let generation = 0;
@@ -34,7 +59,10 @@ export function setup(ctx: PanelContext): () => void {
   requestRefresh = async (nextPage = page, clear = false) => {
     clearTimeout(timer);
     const request = ++generation;
-    if (clear) set(snapshot, null);
+    if (clear) {
+      set(snapshot, null);
+      set(expandedSessions, new Set());
+    }
     set(refreshing, true);
     try {
       const result = await plugin.request("usage.read", { page: nextPage });
@@ -126,14 +154,39 @@ function Session({ row }: { row: SessionRow }) {
   const excluded = Object.values(conversation ?? {}).some((item) => item?.excludesActive);
   const quotaScope = conversation ? (excluded ? "（部分额度未计本轮）" : "") : totalScope;
   const when = row.updatedAt == null ? NaN : new Date(row.updatedAt).getTime();
-  const metadata = [row.model, Number.isFinite(when) ? timestamp.format(when) : null].filter(Boolean).join(" · ");
+  const metadata = ["Codex", Number.isFinite(when) ? relativeTime(when, Date.now()) : null, row.model]
+    .filter(Boolean).join(" · ");
+  const reply = row.reply ? replyPreview(row.reply) : "";
+  const expanded = read(expandedSessions).has(row.id);
+  const title = row.title || "未命名会话";
   return (
-    <Card>
+    <Stack gap="md">
+      <Separator />
       <Stack gap="sm">
-        <Row justify="between" gap="sm">
-          <Text size="sm" truncate>{row.title || row.id}</Text>
-          {row.running ? <Badge tone="accent">运行中</Badge> : null}
-        </Row>
+        <Stack gap="xs">
+          <Row justify="between" align="center" gap="sm">
+            <Text size="md" weight="semibold" truncate>{title}</Text>
+            <IconButton
+              icon={expanded ? "arrow-up" : "arrow-down"}
+              size="xs"
+              label={`${expanded ? "收起" : "展开"}用量详情：${title}`}
+              tooltip={expanded ? "收起用量详情" : "展开用量详情"}
+              onPress={() => update(expandedSessions, (previous) => {
+                const next = new Set(previous);
+                if (next.has(row.id)) next.delete(row.id);
+                else next.add(row.id);
+                return next;
+              })}
+            />
+          </Row>
+          {reply ? (
+            <Text muted size="xs"><Text size="xs" weight="medium">智能体：</Text>{reply}</Text>
+          ) : null}
+          <Row gap="xs" align="center">
+            {row.running ? <Text size="xs" tone="warning">◯</Text> : null}
+            <Text muted size="xs" truncate>{metadata}</Text>
+          </Row>
+        </Stack>
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
           <>
             <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} />
@@ -141,17 +194,17 @@ function Session({ row }: { row: SessionRow }) {
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
           </>
         )}
-        <Collapsible title="用量详情">
+        {expanded ? (
           <Stack gap="sm">
             {row.linked ? <Text muted size="xs">Orca 已关联</Text> : null}
-            {metadata ? <Text muted size="xs">{metadata}</Text> : null}
-            {row.title ? <Text muted size="xs">会话 ID {row.id}</Text> : null}
+            {Number.isFinite(when) ? <Text muted size="xs">更新时间 {timestamp.format(when)}</Text> : null}
+            <Text muted size="xs">会话 ID {row.id}</Text>
             {!row.failed ? <Tokens usage={row.usageSummary} label={`会话用量${totalScope}`} /> : null}
             {row.turn ? <Tokens usage={row.turn.usageSummary} label={turnLabel} /> : null}
           </Stack>
-        </Collapsible>
+        ) : null}
       </Stack>
-    </Card>
+    </Stack>
   );
 }
 
@@ -168,7 +221,10 @@ export default function Panel() {
         <Text muted>{messages[result.state]}</Text>
       ) : (
         <Stack gap="md">
-          <Text muted>{result.name} · {result.total} 个会话</Text>
+          <Row justify="between" align="center" gap="sm">
+            <Text size="sm" weight="semibold" truncate>{result.name}</Text>
+            <Badge>{result.total} 个会话</Badge>
+          </Row>
           {!result.total ? <Text muted>此工作区暂无用量记录。</Text> : null}
           {result.rows.map((row) => <Session key={row.id} row={row} />)}
           {result.pages > 1 ? (

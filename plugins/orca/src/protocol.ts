@@ -19,6 +19,7 @@ export type SessionRow = Metrics & {
   model: string | null;
   updatedAt: string | number | null;
   title: string | null;
+  reply: string | null;
   linked: boolean;
   running: boolean;
   windows: Partial<Record<WindowName, WindowState>>;
