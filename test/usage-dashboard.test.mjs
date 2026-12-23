@@ -9,7 +9,7 @@ import { enqueueHookEvent } from "../src/hook-queue.mjs";
 import { drainHookEvents } from "../src/hook-queue-consumer.mjs";
 import { startHookServer } from "../src/hook-server.mjs";
 import { StateStore } from "../src/state-store.mjs";
-import { createUsageAnalysis } from "../src/usage-analysis.mjs";
+import { createUsageAnalysis, normalizeAccountLimits } from "../src/usage-analysis.mjs";
 
 const sessionId = "4ddff8bd-2e34-4096-89ab-5a85c911e305";
 const olderId = "4ddff8bd-2e34-4096-89ab-5a85c911e306";
@@ -76,9 +76,24 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.doesNotThrow(() => new Function(script));
     const { sessions } = await (await fetch(base + "/api/sessions")).json();
     assert.deepEqual(sessions.map((session) => session.sessionId), [sessionId]);
+    const inWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("c:\\WORKSPACE"))).json();
+    assert.deepEqual(inWorkspace.sessions.map((session) => session.sessionId), [sessionId]);
+    const outsideWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("C:/work"))).json();
+    assert.deepEqual(outsideWorkspace.sessions, []);
     const session = await (await fetch(base + "/api/session?id=" + sessionId)).json();
+    assert.deepEqual(session.quotaWindows, { primary: "unknown", secondary: "unknown" });
     assert.equal(session.usageSummary.totalTokens, 110);
     assert.equal(session.turns[0].turnId, turnId);
+    store.setLimits(normalizeAccountLimits({
+      limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080 }, secondary: null,
+    }));
+    const weeklyOnly = await (await fetch(base + "/api/session?id=" + sessionId)).json();
+    assert.deepEqual(weeklyOnly.quotaWindows, { primary: "unlimited", secondary: "available" });
+    assert.equal(analysis.snapshot().limits.secondary.usedPercent, 12);
+    store.setLimits(normalizeAccountLimits({
+      limitId: "codex", primary: { windowDurationMins: 300 }, secondary: { usedPercent: 12, windowDurationMins: 10080 },
+    }));
+    assert.equal(analysis.snapshot().quotaWindows.primary, "unknown");
     assert.equal(Object.hasOwn(session.turns[0], "lastAssistantMessage"), false);
     assert.equal((await fetch(base + "/api/session?id=" + olderId)).status, 404);
     const recovered = await (await fetch(base + "/api/session?recover=1&id=" + olderId)).json();

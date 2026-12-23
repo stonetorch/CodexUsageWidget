@@ -69,18 +69,20 @@ async function serveDashboard(request, response, dashboard) {
   }
   if (url.pathname === "/api/sessions") {
     dashboard.onView();
-    sendJson(response, 200, { sessions: dashboard.analysis.listSessions() });
+    sendJson(response, 200, { sessions: dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") }) });
     return true;
   }
   if (url.pathname === "/api/session" && url.searchParams.has("id")) {
     dashboard.onView();
+    void dashboard.refreshLimits?.();
     const session = dashboard.analysis.session(url.searchParams.get("id"), { recover: url.searchParams.get("recover") === "1" });
     sendJson(response, session ? 200 : 404, session ?? { error: "session-not-found" });
     return true;
   }
   if (url.pathname === "/api/limits") {
     dashboard.onView();
-    sendJson(response, 200, { limits: await dashboard.limits() });
+    const limits = await dashboard.limits();
+    sendJson(response, 200, { limits, quotaWindows: limits?.quotaWindows ?? { primary: "unknown", secondary: "unknown" } });
     return true;
   }
   return false;

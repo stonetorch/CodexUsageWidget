@@ -8,9 +8,8 @@ import { drainHookEvents } from "./hook-queue-consumer.mjs";
 import { startHookServer } from "./hook-server.mjs";
 import { StateStore } from "./state-store.mjs";
 import { fetchResetProbabilities, RESET_PROBABILITY_REFRESH_MS } from "./reset-probability.mjs";
-import { normalizeRateLimitsResult } from "./transcript.mjs";
 import { startTranscriptRecovery } from "./transcript-recovery.mjs";
-import { createUsageAnalysis } from "./usage-analysis.mjs";
+import { createUsageAnalysis, normalizeAccountLimits } from "./usage-analysis.mjs";
 
 function openDashboard(url) {
   console.log(`Usage dashboard: ${url}`);
@@ -27,6 +26,7 @@ async function run() {
     .then((response) => response.ok ? response.json() : null)
     .catch(() => null);
   if (health?.running && health.dashboard) {
+    if (options.headless) return;
     if (options.dashboard) openDashboard(url);
     else {
       const activation = await fetch(new URL("/desktop", url), {
@@ -42,7 +42,7 @@ async function run() {
   }
 
   // An explicit attach should retain its failure behavior when CDP is unavailable.
-  if (options.attach && !options.dashboard) await prepareDesktop(options);
+  if (options.attach && !options.dashboard && !options.headless) await prepareDesktop(options);
   const store = new StateStore();
   const analysis = createUsageAnalysis(store);
   const appServer = new AppServerClient();
@@ -69,7 +69,7 @@ async function run() {
     limitsTask = (async () => {
       try {
         await appServer.start();
-        const limits = normalizeRateLimitsResult(await appServer.readRateLimits());
+        const limits = normalizeAccountLimits(await appServer.readRateLimits());
         dashboardLimits = limits;
         if (limits) store.setLimits(limits);
       } catch (error) {
@@ -86,7 +86,7 @@ async function run() {
 
   appServer.addEventListener("notification", (event) => {
     if (desktop && event.detail.method === "account/rateLimits/updated") {
-      const limits = normalizeRateLimitsResult(event.detail.params);
+      const limits = normalizeAccountLimits(event.detail.params);
       if (limits) {
         dashboardLimits = limits;
         try { store.setLimits(limits); }
@@ -134,9 +134,10 @@ async function run() {
       analysis,
       activateDesktop,
       onView() { lastViewerAt = Date.now(); },
+      refreshLimits,
       async limits() {
         await refreshLimits();
-        return dashboardLimits;
+        return analysis.accountLimits(dashboardLimits);
       },
     },
   });
@@ -180,6 +181,7 @@ async function run() {
 
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  if (options.headless) return;
   if (options.dashboard) openDashboard(url);
   else {
     try {
