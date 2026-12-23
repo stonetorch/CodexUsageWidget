@@ -11,14 +11,16 @@ dsh plugin --profile dsh-tui add file:./plugins/dsh-tui
 dsh-tui --backend codex
 ```
 
-在全屏且内容区至少 93 列时，输入 `/panel`，选择 **Codex 用量**。折叠时显示两行 5h/1w 配额估计，分别对应会话累计与当前轮或上一轮。运行期间，会话累计只涵盖已完成的轮次。选中面板后按 `d` 或点击“展开详情”可查看 Token 合计和明细。配额百分比以完整额度窗口为单位。
+输入框上方会显示一行摘要，例如 `5h/1w  合计 ≈5%/≈1.25%  当前 ≈1%/≈0.25%`。两组数值都按 5h、1w 排列。空闲时显示上一轮。标记 `*` 表示会话历史仅有部分记录，`†` 表示合计在至少一个窗口尚未计入当前轮。
 
-0.20.2 的公共状态栏接口没有当前会话快照，侧栏的 compact 描述符只校验、不渲染。因此用量摘要出现在已打开的侧栏内。侧栏关闭时停止查询。通过记忆中的后端启动时，请显式传入 `--backend codex`。
+在全屏且内容区至少 93 列时，可点击摘要，或输入 `/panel` 选择 **Codex 用量**。侧栏显示两组配额和用量图示，按 `d` 或点击“展开详情”可查看 Token 合计和明细。配额百分比以完整额度窗口为单位。
+
+0.20.2 的状态栏组件没有会话快照。摘要从本地会话登记文件 `~/.dsh-tui/inject/servers.json` 读取当前进程唯一的 Codex 线程 ID。登记文件不可用时，可从侧栏查看用量，侧栏直接使用宿主提供的会话 ID。通过记忆中的后端启动时，请显式传入 `--backend codex`。
 
 ## 本地服务
 
-先运行支持会话查询 API 的 Codex Usage Widget。支持 headless 模式的构建可运行 `CodexUsageWidget.exe --headless`。插件会在侧栏打开时每约 5 秒请求一次 `GET http://127.0.0.1:47839/api/session?id=<thread-id>&recover=1`。服务需要返回与请求相同的 `sessionId`、`usageSummary`、`quotaEstimate`、`activeTurn`、按时间正序的 `turns`、以及 `quotaWindows.primary/secondary`。仅有 `/hook` 的旧构建需要更新共享后端。未知会话应返回 `404 {"error":"session-not-found"}`。线程尚未落盘，或 Codex 的 transcript 位于服务未配置的目录时，恢复可能没有记录。
+先运行支持会话查询 API 的 Codex Usage Widget。支持 headless 模式的构建可运行 `CodexUsageWidget.exe --headless`。摘要和已打开的侧栏使用约 5 秒的刷新间隔，请求 `GET http://127.0.0.1:47839/api/session?id=<thread-id>&recover=1`。服务需要返回与请求相同的 `sessionId`、`usageSummary`、`quotaEstimate`、`activeTurn`、按时间正序的 `turns`、以及 `quotaWindows.primary/secondary`，可提供 `conversationQuotaEstimate` 以显示含当前轮的会话估计。未知会话应返回 `404 {"error":"session-not-found"}`。线程尚未落盘，或 Codex 的 transcript 位于服务未配置的目录时，恢复可能没有记录。
 
-插件仅使用当前面板的线程 ID 并拒绝缺失或异常 ID。额度窗口为 `unlimited` 时显示“不限”。窗口状态未知或缺失时，仍会呈现后端已提供的有效估算。缺少有效估算时显示“未知”。服务启动由使用者控制，面板 API 没有声明后端进程的启动接口。
+插件仅查询当前线程并拒绝缺失或异常 ID。额度窗口为 `unlimited` 时显示“不限”。窗口状态未知或缺失时，仍会呈现后端已提供的有效估算。缺少有效估算时显示“未知”。
 
 本地测试可执行 `node plugins/dsh-tui/usage.test.mjs`。

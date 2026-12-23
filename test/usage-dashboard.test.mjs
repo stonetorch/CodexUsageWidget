@@ -21,8 +21,10 @@ function writeTranscript(filename, id) {
   const entries = [
     { type: "session_meta", payload: { id, cwd: "C:/workspace" } },
     { type: "turn_context", payload: { turn_id: turnId, model: "gpt-6-sol" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: " <img src=x>\n" + "😀".repeat(200) }] } },
+    { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "处理中" }] } },
     { type: "token_usage_record", payload: { turn_id: turnId, turn_token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } },
-    { type: "event_msg", payload: { type: "task_complete" } },
+    { type: "event_msg", payload: { type: "task_complete", last_agent_message: "答".repeat(221) } },
   ];
   fs.writeFileSync(filename, entries.map((entry) => JSON.stringify(entry)).join("\n"));
 }
@@ -61,6 +63,11 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.deepEqual(fs.readdirSync(queue), []);
     writeTranscript(older, olderId);
     fs.utimesSync(older, new Date(0), new Date(0));
+    fs.writeFileSync(path.join(directory, "session_index.jsonl"), [
+      JSON.stringify({ id: sessionId, thread_name: "旧标题" }),
+      JSON.stringify({ id: sessionId, thread_name: "排查本地用量" }),
+      '{"id":',
+    ].join("\n"));
 
     const analysis = createUsageAnalysis(store, { transcriptRoot: directory });
     let activated = false;
@@ -78,6 +85,9 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.doesNotThrow(() => new Function(script));
     const { sessions } = await (await fetch(base + "/api/sessions")).json();
     assert.deepEqual(sessions.map((session) => session.sessionId), [sessionId]);
+    assert.equal(Object.hasOwn(sessions[0], "title"), false);
+    const titled = await (await fetch(base + "/api/sessions?preview=1")).json();
+    assert.equal(titled.sessions[0].title, "排查本地用量");
     const inWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("c:\\WORKSPACE"))).json();
     assert.deepEqual(inWorkspace.sessions.map((session) => session.sessionId), [sessionId]);
     const outsideWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("C:/work"))).json();
@@ -86,6 +96,24 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.deepEqual(session.quotaWindows, { primary: "unknown", secondary: "unknown" });
     assert.equal(session.usageSummary.totalTokens, 110);
     assert.equal(session.turns[0].turnId, turnId);
+    assert.equal(Object.hasOwn(session, "preview"), false);
+    const previewUrl = base + "/api/session?preview=1&id=" + sessionId;
+    const identity = await (await fetch(previewUrl)).json();
+    assert.equal(identity.title, "排查本地用量");
+    assert.deepEqual(identity.preview, {
+      first: { turnId, question: "<img src=x> " + "😀".repeat(147) + "…", answer: "答".repeat(219) + "…", running: false },
+      last: null,
+    });
+    const active = [
+      { type: "event_msg", payload: { type: "task_started", turn_id: "active" } },
+      { type: "event_msg", payload: { type: "user_message", message: "继续检查" } },
+      { type: "turn_context", payload: { turn_id: "active" } },
+      { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "处理中" }] } },
+    ];
+    fs.appendFileSync(transcript, "\n" + active.map((entry) => JSON.stringify(entry)).join("\n") + '\n{"partial":');
+    const updated = await (await fetch(previewUrl)).json();
+    assert.deepEqual(updated.preview.first, identity.preview.first);
+    assert.deepEqual(updated.preview.last, { turnId: "active", question: "继续检查", answer: null, running: true });
     store.setLimits(normalizeAccountLimits({
       limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080 }, secondary: null,
     }));
@@ -144,18 +172,22 @@ test("dashboard renders live and historical quota before token details", async (
   const session = {
     sessionId, quotaWindows: { primary: "unlimited", secondary: "available" },
     quotaEstimate: { secondary: { percent: 9, partialHistory: true } },
+    title: "<script>会话标题</script>",
+    preview: { first: { turnId, question: "<img src=x>", answer: null, running: true }, last: null },
     usageSummary: { totalTokens: 0, approximate: true },
     activeTurn, turns: [{ turnId, quotaEstimate: { secondary: { percent: 2 } } }],
   };
   const responses = {
-    "/api/sessions": { sessions: [{ sessionId }] },
-    ["/api/session?id=" + sessionId]: session,
+    "/api/sessions?preview=1": { sessions: [{ sessionId, title: session.title }, { sessionId: olderId }] },
+    ["/api/session?id=" + sessionId + "&preview=1"]: session,
+    ["/api/session?id=" + olderId + "&preview=1&recover=1"]: { sessionId: olderId },
     "/api/limits": { limits: { secondary: { usedPercent: 23 } }, quotaWindows: session.quotaWindows },
   };
   let refresh;
   runInNewContext(dashboardScript, {
     document: { getElementById: get, createElement: node, querySelector: node },
-    URLSearchParams, location: { search: "" },
+    URL, URLSearchParams, location: { search: "", href: "http://127.0.0.1/" },
+    history: { replaceState() {} },
     fetch: async (url) => ({ ok: true, json: async () => responses[url] }),
     setInterval: (callback) => { refresh = callback; },
   });
@@ -167,6 +199,11 @@ test("dashboard renders live and historical quota before token details", async (
   assert.match(get("quota-scope").textContent, /仅含已记录用量/);
   assert.match(get("limits").textContent, /无 5h 限制.*77%/);
   assert.equal(get("totals").children[0].children[1].textContent, "约 0");
+  assert.equal(get("sessions").children[0].textContent, session.title);
+  assert.equal(get("conversation-title").textContent, session.title);
+  assert.equal(get("conversation-preview").children.length, 1);
+  assert.equal(get("conversation-preview").children[0].children[1].textContent, "用户：<img src=x>");
+  assert.match(get("conversation-preview").children[0].children[2].textContent, /等待回答/);
 
   session.activeTurn = null;
   delete session.quotaWindows;
@@ -175,4 +212,12 @@ test("dashboard renders live and historical quota before token details", async (
   assert.equal(get("session-five").textContent, "--");
   assert.equal(get("latest-label").textContent, "上一轮");
   assert.equal(get("latest-week").textContent, "约 2.00%");
+
+  get("sessions").children[1].onclick();
+  assert.equal(get("conversation").hidden, true);
+  assert.match(get("status").textContent, /正在加载/);
+  await new Promise(setImmediate);
+  assert.equal(get("conversation").hidden, false);
+  assert.equal(get("conversation-title").textContent, "未命名会话");
+  assert.match(get("conversation-preview").textContent, /暂无可显示/);
 });

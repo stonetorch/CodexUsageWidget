@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import readline from "node:readline";
 
 const TOKEN_FIELDS = [
   "input_tokens",
@@ -39,7 +40,7 @@ function extractAssistantText(item) {
   if (item?.type !== "response_item") return null;
   const payload = item.payload;
   if (payload?.type === "message" && payload.role === "assistant") {
-    return (payload.content || [])
+    return (Array.isArray(payload.content) ? payload.content : [])
       .filter((part) => part?.type === "output_text" || part?.type === "text")
       .map((part) => part.text || "")
       .join("\n")
@@ -50,7 +51,7 @@ function extractAssistantText(item) {
 
 function extractUserText(item) {
   if (item?.type !== "response_item" || item.payload?.type !== "message" || item.payload.role !== "user") return null;
-  return (item.payload.content || []).filter((part) => part?.type === "input_text" || part?.type === "text")
+  return (Array.isArray(item.payload.content) ? item.payload.content : []).filter((part) => part?.type === "input_text" || part?.type === "text")
     .map((part) => part.text || "").join("\n").trim() || null;
 }
 
@@ -116,6 +117,69 @@ function turnContextId(entry) {
 
 function taskEvent(entry, type) {
   return entry.type === "event_msg" && entry.payload?.type === type;
+}
+
+export function previewText(value, limit) {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/gu, " ").trim();
+  let count = 0;
+  let end = 0;
+  for (const character of text) {
+    if (++count > limit) return text.slice(0, end).trimEnd() + "…";
+    if (count < limit) end += character.length;
+  }
+  return text || null;
+}
+
+export async function readTranscriptPreview(filePath, sessionId) {
+  const input = fs.createReadStream(filePath, { encoding: "utf8" });
+  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  let verified = false;
+  let first = null;
+  let last = null;
+  let turn = null;
+  function finishTurn() {
+    if (!turn) return;
+    first ??= turn;
+    last = turn;
+    turn = null;
+  }
+  try {
+    for await (const line of lines) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!entry || typeof entry.type !== "string") continue;
+      if (!verified) {
+        if (transcriptMetadata(entry)?.sessionId !== sessionId) return null;
+        verified = true;
+        continue;
+      }
+      const payload = entry.payload;
+      const id = turnContextId(entry);
+      if (id && (taskEvent(entry, "task_started") || entry.type === "turn_context") && turn?.turnId !== id) {
+        finishTurn();
+        turn = { turnId: id, question: null, answer: null, running: true };
+      }
+      if (!turn) continue;
+      const question = previewText(extractUserText(entry) ?? (taskEvent(entry, "user_message") ? payload.message : null), 160);
+      if (question) turn.question = question;
+      const completion = (taskEvent(entry, "task_complete") || taskEvent(entry, "turn_aborted")) && (!id || id === turn.turnId);
+      const answer = previewText(
+        (completion ? payload.last_agent_message : null)
+        ?? (taskEvent(entry, "agent_message") && payload.phase !== "commentary" ? payload.message : null)
+        ?? (payload?.phase !== "commentary" ? extractAssistantText(entry) : null), 220);
+      if (answer) turn.answer = answer;
+      if (completion) {
+        turn.running = false;
+        finishTurn();
+      }
+    }
+    finishTurn();
+    return verified ? { first, last: first?.turnId === last?.turnId ? null : last } : null;
+  } finally {
+    lines.close();
+    input.destroy();
+  }
 }
 
 function indexTurns(entries, metadata) {

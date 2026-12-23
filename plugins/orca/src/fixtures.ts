@@ -3,7 +3,7 @@ import type { Snapshot } from "./protocol";
 export const example = {
   state: "ready",
   name: "示例工作区",
-  total: 2,
+  total: 3,
   page: 0,
   pages: 1,
   rows: [
@@ -20,7 +20,12 @@ export const example = {
     {
       id: "history", title: null, model: null, updatedAt: null, linked: false, running: false,
       failed: false, windows: { primary: "unknown", secondary: "available" },
-      turn: { quotaEstimate: { primary: { percent: 3.4, partialHistory: true }, secondary: { percent: 1.2 } } },
+      turn: { quotaEstimate: { primary: { percent: 3.4, partialHistory: true }, secondary: { percent: 0 } } },
+      conversationQuotaEstimate: { secondary: { percent: 128.4 } },
+    },
+    {
+      id: "pending", title: null, model: null, updatedAt: null, linked: false,
+      running: false, failed: false, windows: { secondary: "available" }, turn: null,
     },
   ],
 } satisfies Snapshot;

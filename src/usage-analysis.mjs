@@ -4,6 +4,7 @@ import { conversationQuota } from "./conversation-usage.mjs";
 import { usageView } from "./quota-estimator.mjs";
 import { normalizeRateLimitsResult } from "./transcript.mjs";
 import { recoverRecentTranscripts } from "./transcript-recovery.mjs";
+import { createSessionPreviews } from "./session-preview.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -61,6 +62,7 @@ function sessionIds(state) {
 }
 
 export function createUsageAnalysis(store, { transcriptRoot } = {}) {
+  const previews = createSessionPreviews(transcriptRoot);
   let view;
   let expiresAt = 0;
   store.addEventListener("changed", () => { view = null; });
@@ -92,6 +94,8 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
 
   return {
     snapshot,
+    sessionTitles: previews.readTitles,
+    sessionPreview: previews.readPreview,
     accountLimits: displayLimits,
     resolve(query, { recover = false } = {}) {
       if (query && typeof query.sessionId === "string" && Object.keys(query).length === 1) {

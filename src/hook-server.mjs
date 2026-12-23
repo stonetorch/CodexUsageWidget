@@ -1,6 +1,6 @@
 import http from "node:http";
 import { dashboardHtml, dashboardScript } from "./usage-dashboard.mjs";
-import { parseTranscriptFile } from "./transcript.mjs";
+import { parseTranscriptFile, previewText } from "./transcript.mjs";
 
 function readJson(request) {
   return new Promise((resolve, reject) => {
@@ -78,13 +78,25 @@ async function serveDashboard(request, response, dashboard) {
   }
   if (url.pathname === "/api/sessions") {
     dashboard.onView();
-    sendJson(response, 200, { sessions: dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") }) });
+    let sessions = dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") });
+    if (url.searchParams.get("preview") === "1") {
+      const titles = await dashboard.analysis.sessionTitles();
+      sessions = sessions.map((session) => ({ ...session, title: titles.get(session.sessionId) ?? null }));
+    }
+    sendJson(response, 200, { sessions });
     return true;
   }
   if (url.pathname === "/api/session" && url.searchParams.has("id")) {
     dashboard.onView();
     void dashboard.refreshLimits?.();
     const session = dashboard.analysis.session(url.searchParams.get("id"), { recover: url.searchParams.get("recover") === "1" });
+    if (session && url.searchParams.get("preview") === "1") {
+      const [titles, preview] = await Promise.all([
+        dashboard.analysis.sessionTitles(), dashboard.analysis.sessionPreview(session.sessionId),
+      ]);
+      session.title = titles.get(session.sessionId) ?? previewText(preview?.first?.question, 80);
+      session.preview = preview;
+    }
     sendJson(response, session ? 200 : 404, session ?? { error: "session-not-found" });
     return true;
   }

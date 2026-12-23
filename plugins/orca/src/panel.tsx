@@ -1,6 +1,6 @@
 import {
   atom, Badge, Button, Card, Collapsible, Heading, IconButton, on, plugin, read, Row, set,
-  Stack, Text, type PanelContext,
+  Progress, Stack, Text, type PanelContext,
 } from "orca";
 import type { Metrics, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
 
@@ -64,24 +64,42 @@ export function setup(ctx: PanelContext): () => void {
   return () => clearTimeout(timer);
 }
 
-function quota(window: WindowName, row: SessionRow, metrics: Metrics | null): string {
+function QuotaMeter({ window, row, metrics, scope }: {
+  window: WindowName; row: SessionRow; metrics: Metrics; scope: string;
+}) {
+  const label = window === "primary" ? "5h" : "1w";
   const state = row.windows[window];
-  if (state === "unlimited") return window === "primary" ? "无 5h 窗口" : "不限额";
-  const estimate = metrics?.quotaEstimate?.[window];
+  const estimate = metrics.quotaEstimate?.[window];
   const value = estimate?.percent;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return state === "available" ? "待估算" : "窗口未知";
+  let status: string;
+  let progress: number | undefined;
+  if (state === "unlimited") {
+    status = window === "primary" ? "无 5h 窗口" : "不限额";
+  } else if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    status = state === "available" ? "待估算" : "窗口未知";
+  } else {
+    const lowerBound = estimate?.source === "observed-lower-bound" || estimate?.source === "estimated-lower-bound";
+    const displayed = lowerBound && value < Number.MAX_SAFE_INTEGER / 100 ? Math.floor(value * 100) / 100 : value;
+    status = `${lowerBound ? "≥" : "≈"}${percent.format(displayed)}%${estimate?.partialHistory ? "（已记录轮次）" : ""}`;
+    progress = Math.min(100, displayed);
   }
-  const lowerBound = estimate?.source === "observed-lower-bound" || estimate?.source === "estimated-lower-bound";
-  const displayed = lowerBound ? Math.floor(value * 100) / 100 : value;
-  return `${lowerBound ? "≥" : "≈"}${percent.format(displayed)}%${estimate?.partialHistory ? "（已记录轮次）" : ""}`;
-}
-
-function Quotas({ row, metrics, label }: { row: SessionRow; metrics: Metrics | null; label: string }) {
   return (
     <Stack gap="xs">
-      <Text size="sm">{label}</Text>
-      <Text muted size="xs">5h {quota("primary", row, metrics)} · 1w {quota("secondary", row, metrics)}</Text>
+      <Row justify="between" gap="sm">
+        <Text size="xs">{label}</Text>
+        <Text muted={progress === undefined} size="xs" weight="medium">{status}</Text>
+      </Row>
+      {progress === undefined ? null : <Progress label={`${scope} ${label} ${status}`} labelHidden value={progress} />}
+    </Stack>
+  );
+}
+
+function Quotas({ row, metrics, label }: { row: SessionRow; metrics: Metrics; label: string }) {
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold">{label}</Text>
+      <QuotaMeter window="primary" row={row} metrics={metrics} scope={label} />
+      <QuotaMeter window="secondary" row={row} metrics={metrics} scope={label} />
     </Stack>
   );
 }
@@ -102,7 +120,7 @@ function Tokens({ usage, label }: { usage?: Usage | null; label: string }) {
 }
 
 function Session({ row }: { row: SessionRow }) {
-  const turnLabel = row.running ? "正在运行" : "上一轮";
+  const turnLabel = row.running ? "当前轮" : "上一轮";
   const totalScope = row.running && row.turn ? "（不含进行中的轮次）" : "";
   const conversation = row.conversationQuotaEstimate;
   const excluded = Object.values(conversation ?? {}).some((item) => item?.excludesActive);
@@ -113,25 +131,25 @@ function Session({ row }: { row: SessionRow }) {
     <Card>
       <Stack gap="sm">
         <Row justify="between" gap="sm">
-          <Text size="sm">{row.title || row.id}</Text>
+          <Text size="sm" truncate>{row.title || row.id}</Text>
           {row.running ? <Badge tone="accent">运行中</Badge> : null}
         </Row>
-        {row.linked ? <Text muted size="xs">Orca 已关联</Text> : null}
-        {metadata ? <Text muted size="xs">{metadata}</Text> : null}
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
-          <Stack gap="sm">
+          <>
             <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} />
             {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} /> :
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
-            <Collapsible title="用量详情">
-              <Stack gap="sm">
-                {row.title ? <Text muted size="xs">会话 ID {row.id}</Text> : null}
-                <Tokens usage={row.usageSummary} label={`会话用量${totalScope}`} />
-                {row.turn ? <Tokens usage={row.turn.usageSummary} label={turnLabel} /> : null}
-              </Stack>
-            </Collapsible>
-          </Stack>
+          </>
         )}
+        <Collapsible title="用量详情">
+          <Stack gap="sm">
+            {row.linked ? <Text muted size="xs">Orca 已关联</Text> : null}
+            {metadata ? <Text muted size="xs">{metadata}</Text> : null}
+            {row.title ? <Text muted size="xs">会话 ID {row.id}</Text> : null}
+            {!row.failed ? <Tokens usage={row.usageSummary} label={`会话用量${totalScope}`} /> : null}
+            {row.turn ? <Tokens usage={row.turn.usageSummary} label={turnLabel} /> : null}
+          </Stack>
+        </Collapsible>
       </Stack>
     </Card>
   );
@@ -152,9 +170,6 @@ export default function Panel() {
         <Stack gap="md">
           <Text muted>{result.name} · {result.total} 个会话</Text>
           {!result.total ? <Text muted>此工作区暂无用量记录。</Text> : null}
-          {result.total > 0 && !result.rows.some((row) => row.linked) ? (
-            <Text muted size="xs">本页会话未与 Orca 代理关联。</Text>
-          ) : null}
           {result.rows.map((row) => <Session key={row.id} row={row} />)}
           {result.pages > 1 ? (
             <Row justify="between" gap="sm">

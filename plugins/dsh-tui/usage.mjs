@@ -1,10 +1,27 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 const ENDPOINT = "http://127.0.0.1:47839/api/session";
+const SERVERS_FILE = join(homedir(), ".dsh-tui", "inject", "servers.json");
 const CODEX_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TOKENS = new Intl.NumberFormat("zh-CN");
 
 export function sessionIdOf(snapshot) {
   const id = snapshot?.sessionId;
   return typeof id === "string" && CODEX_ID.test(id) ? id : null;
+}
+
+export async function discoverSessionId(read = readFile, pid = process.pid) {
+  try {
+    const records = JSON.parse(await read(SERVERS_FILE, "utf8"));
+    if (!Array.isArray(records)) return null;
+    const ids = new Set(records.filter((record) => record?.pid === pid).map(sessionIdOf));
+    ids.delete(null);
+    return ids.size === 1 ? ids.values().next().value : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function requestUsage(sessionId, signal, fetchSession = fetch) {
@@ -36,34 +53,76 @@ function tokens(value) {
   return Number.isSafeInteger(value) && value >= 0 ? TOKENS.format(value) : "—";
 }
 
-function quotaText(estimate, status) {
+function quotaText(estimate, status, compact = false) {
   if (status === "unlimited") return "不限";
   const percent = estimate?.percent;
   if (!Number.isFinite(percent) || percent < 0) return "未知";
   const lowerBound = estimate.source === "observed-lower-bound" || estimate.source === "estimated-lower-bound";
   const amount = lowerBound ? `≥${percent}` : `≈${Number(percent.toPrecision(3))}`;
-  return `${amount}%${estimate.partialHistory ? "（部分）" : ""}`;
+  return `${amount}%${estimate.partialHistory ? (compact ? "*" : "（部分）") : ""}`;
 }
 
-function quotaRow(estimate, windows) {
-  return `5h ${quotaText(estimate?.primary, windows?.primary)} · 1w ${quotaText(estimate?.secondary, windows?.secondary)}`;
+function quotaBar(estimate, status) {
+  const percent = estimate?.percent;
+  if (status === "unlimited" || !Number.isFinite(percent) || percent < 0) return "";
+  const level = Math.min(8, Math.ceil(percent * 8 / 100));
+  return ` ${"·▁▂▃▄▅▆▇█"[level]}`;
+}
+
+function cellWidth(text) {
+  // These rows use ASCII, single-cell quota symbols, and full-width Chinese text.
+  return text.length + (text.match(/[\p{Script=Han}（）]/gu)?.length ?? 0);
+}
+
+function quotaRows(label, estimate, windows, columns) {
+  const [primary, secondary] = ["primary", "secondary"].map((window, index) => {
+    const value = estimate?.[window];
+    const status = windows?.[window];
+    return `${index === 0 ? "5h" : "1w"} ${quotaText(value, status)}${quotaBar(value, status)}`;
+  });
+  const first = `${label} ${primary}`;
+  const combined = `${first} · ${secondary}`;
+  if (cellWidth(combined) <= columns) return [combined];
+  if (cellWidth(first) <= columns && cellWidth(`  ${secondary}`) <= columns) {
+    return [first, `  ${secondary}`];
+  }
+  return [label, primary, secondary];
 }
 
 function total(summary) {
   return `${summary?.approximate ? "≈" : ""}${tokens(summary?.totalTokens)} Token`;
 }
 
-export function displayRows(session, expanded) {
+function quotaSummary(session) {
   const turn = session.activeTurn ?? session.turns.at(-1);
-  const turnLabel = session.activeTurn ? "当前轮" : "上一轮";
   const conversation = session.conversationQuotaEstimate;
-  const excluded = Object.values(conversation ?? {}).some((item) => item?.excludesActive);
-  const quotaLabel = !conversation && session.activeTurn ? "会话累计（不含本轮）"
-    : excluded ? "会话累计（部分额度未计本轮）" : "会话累计";
+  const excluded = Boolean(session.activeTurn && !conversation);
+  return {
+    turn,
+    turnLabel: session.activeTurn ? "当前" : "上轮",
+    conversation: conversation ?? session.quotaEstimate,
+    excluded,
+    partiallyExcluded: ["primary", "secondary"].some((window) => conversation?.[window]?.excludesActive),
+  };
+}
+
+export function statusSummary(session) {
+  const { turn, turnLabel, conversation, excluded, partiallyExcluded } = quotaSummary(session);
+  const pair = (estimate) => ["primary", "secondary"].map((window) =>
+    quotaText(estimate?.[window], session.quotaWindows?.[window], true)).join("/");
+  const marker = excluded || partiallyExcluded ? "†" : "";
+  return `5h/1w  合计${marker} ${pair(conversation)}  ${turnLabel} ${pair(turn?.quotaEstimate)}`;
+}
+
+export function displayRows(session, expanded, columns) {
+  const { turn, conversation, excluded, partiallyExcluded } = quotaSummary(session);
+  const turnLabel = session.activeTurn ? "当前轮" : "上一轮";
+  const quotaLabel = excluded ? "已完成轮合计" : "会话合计";
   const rows = [
-    `${quotaLabel} ${quotaRow(conversation ?? session.quotaEstimate, session.quotaWindows)}`,
-    `${turnLabel} ${quotaRow(turn?.quotaEstimate, session.quotaWindows)}`,
+    ...quotaRows(`${quotaLabel}${partiallyExcluded ? "†" : ""}`, conversation, session.quotaWindows, columns),
+    ...quotaRows(turnLabel, turn?.quotaEstimate, session.quotaWindows, columns),
   ];
+  if (partiallyExcluded) rows.push("† 部分窗口尚未计入当前轮");
   if (expanded) {
     const usage = session.usageSummary;
     rows.push(

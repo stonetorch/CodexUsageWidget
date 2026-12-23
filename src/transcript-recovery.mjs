@@ -8,7 +8,7 @@ const MAX_AGE_MS = 48 * 60 * 60 * 1000;
 const MAX_FILES = 200;
 const CHILD_SUFFIX = /^_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.jsonl$/i;
 
-function filenameHasSessionId(filename, sessionId) {
+export function filenameHasSessionId(filename, sessionId) {
   const marker = `-${sessionId}`;
   const index = filename.lastIndexOf(marker);
   if (index < 0) return false;

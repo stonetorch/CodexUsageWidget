@@ -8,7 +8,7 @@ test("shows quota bounds, history with an unknown window, and the active turn's 
   try {
     const tree = JSON.stringify(view.tree());
     for (const text of [
-      "会话合计（不含进行中的轮次）", "会话用量（不含进行中的轮次）", '"会话合计"', "正在运行", "上一轮",
+      "会话合计（不含进行中的轮次）", "会话用量（不含进行中的轮次）", '"会话合计"', "当前轮", "上一轮",
       "无 5h 窗口", "窗口未知", "待估算", "≈2.75%", "≥0.5%", "≈3.4%（已记录轮次）", "用量详情",
     ]) {
       assert.ok(tree.includes(text), text);
@@ -16,6 +16,15 @@ test("shows quota bounds, history with an unknown window, and the active turn's 
     assert.ok(!tree.includes("35%"));
     assert.ok(!tree.includes("0.51%"));
     assert.ok(!tree.includes("≈0.5%"));
+    assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [2.75, 0.5, 100, 3.4, 0]);
+    assert.ok(view.find({ type: "Progress", label: "会话合计 1w ≈128.4%" }));
+    assert.equal(view.find({ type: "Text", text: "Orca 已关联" }), null);
+    assert.equal(view.find({ type: "Text", text: "gpt-6.1-sol" }), null);
+    assert.equal(view.find({ type: "Text", text: "Token 合计" }), null);
+    await view.toggle(view.findAll({ type: "Collapsible", label: "用量详情" })[0]);
+    assert.ok(view.find({ type: "Text", text: "Orca 已关联" }));
+    assert.ok(view.find({ type: "Text", text: "gpt-6.1-sol" }));
+    assert.ok(view.find({ type: "Text", text: "Token 合计" }));
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.refusals, []);
   } finally {

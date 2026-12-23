@@ -26,6 +26,10 @@ button { cursor: pointer; }
 .session[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
 article { min-width: 0; display: grid; align-content: start; gap: 14px; }
 #metadata { overflow-wrap: anywhere; }
+#conversation { overflow-wrap: anywhere; }
+.preview-turn + .preview-turn { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.preview-turn h3 { margin: 0 0 4px; font-size: 14px; }
+.preview-turn p + p { margin-top: 4px; }
 dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 12px; margin: 12px 0 0; }
 dt, th { font-weight: 500; font-size: 13px; }
 dd { margin: 3px 0 0; font-variant-numeric: tabular-nums; font-size: 17px; }
@@ -42,7 +46,8 @@ details summary { cursor: pointer; }
 <main class="layout">
 <aside><h2>最近会话</h2><form><input id="session-id" aria-label="会话 ID" placeholder="输入会话 ID" required><button>查询</button></form><div id="sessions"></div></aside>
 <article>
-<p id="status" role="status"></p>
+<p id="status" role="status">正在加载会话…</p>
+<section id="conversation" hidden><h2 id="conversation-title"></h2><div id="conversation-preview"></div></section>
 <section id="metadata" hidden>
 <h2>会话额度耗用</h2>
 <div class="table"><table id="quota-summary"><thead><tr><th scope="col">范围</th><th scope="col">5h</th><th scope="col">1w</th></tr></thead><tbody>
@@ -96,7 +101,18 @@ function dashboard(quotaText, remainingText, totalQuota) {
   let lastListJson = "";
   let lastLimitsAt = -Infinity;
 
+  function showLoading() {
+    element("conversation").hidden = true;
+    element("metadata").hidden = true;
+    element("history").hidden = true;
+    element("status").textContent = "正在加载会话…";
+  }
+
   function select(id) {
+    if (selected !== id) {
+      lastSessionJson = "";
+      showLoading();
+    }
     selected = id;
     shouldRecover = true;
     const url = new URL(location.href);
@@ -120,11 +136,36 @@ function dashboard(quotaText, remainingText, totalQuota) {
     return response.json();
   }
 
+  function renderPreview(session) {
+    element("conversation-title").textContent = session.title || "未命名会话";
+    const preview = element("conversation-preview");
+    const { first, last } = session.preview || {};
+    if (!first) {
+      preview.textContent = "暂无可显示的对话摘要。";
+      return;
+    }
+    preview.replaceChildren(...(last ? [[first, "第一轮"], [last, "最后一轮"]] : [[first, "第一轮 · 仅一轮"]])
+      .map(([turn, label]) => {
+        const group = document.createElement("div");
+        group.className = "preview-turn";
+        const heading = document.createElement("h3");
+        heading.textContent = label + (turn.running ? "（运行中）" : "");
+        const question = document.createElement("p");
+        question.textContent = "用户：" + (turn.question || "暂无问题文本");
+        const answer = document.createElement("p");
+        answer.textContent = "助手：" + (turn.answer || (turn.running ? "等待回答…" : "暂无回答文本"));
+        group.append(heading, question, answer);
+        return group;
+      }));
+  }
+
   function renderSession(session) {
+    element("conversation").hidden = !session;
     element("metadata").hidden = !session;
     element("history").hidden = !session;
     element("status").textContent = session ? "" : selected ? "未找到这个会话。" : "等待本地会话记录。";
     if (!session) return;
+    renderPreview(session);
     const windows = session.quotaWindows;
     const activeTurn = session.activeTurn;
     const quota = session.conversationQuotaEstimate ?? totalQuota(session.quotaEstimate, activeTurn, windows);
@@ -176,7 +217,7 @@ function dashboard(quotaText, remainingText, totalQuota) {
     refreshing = true;
     let requestedId;
     try {
-      const { sessions } = await request("/api/sessions");
+      const { sessions } = await request("/api/sessions?preview=1");
       if (!selected && sessions[0]) selected = sessions[0].sessionId;
       const listJson = JSON.stringify(sessions);
       if (listJson !== lastListJson) {
@@ -186,8 +227,8 @@ function dashboard(quotaText, remainingText, totalQuota) {
           const folder = session.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
           button.className = "session";
           button.dataset.id = session.sessionId;
-          button.title = session.sessionId + " · " + dateText(session.updatedAt);
-          button.textContent = (folder || session.model || session.sessionId) + (session.running ? " · 运行中" : "");
+          button.title = [session.title, session.sessionId, dateText(session.updatedAt)].filter(Boolean).join(" · ");
+          button.textContent = (session.title || folder || session.model || session.sessionId) + (session.running ? " · 运行中" : "");
           button.onclick = () => select(session.sessionId);
           return button;
         }));
@@ -196,7 +237,7 @@ function dashboard(quotaText, remainingText, totalQuota) {
       requestedId = selected;
       const recover = shouldRecover;
       shouldRecover = false;
-      const session = requestedId ? await request("/api/session?id=" + encodeURIComponent(requestedId) + (recover ? "&recover=1" : "")) : null;
+      const session = requestedId ? await request("/api/session?id=" + encodeURIComponent(requestedId) + "&preview=1" + (recover ? "&recover=1" : "")) : null;
       if (requestedId !== selected) return;
       const sessionJson = requestedId + JSON.stringify(session);
       if (sessionJson !== lastSessionJson) {
@@ -204,6 +245,7 @@ function dashboard(quotaText, remainingText, totalQuota) {
         renderSession(session);
       } else if (session) element("status").textContent = "";
     } catch (error) {
+      if (requestedId != null && requestedId !== selected) return;
       lastSessionJson = "";
       element("status").textContent = "暂时无法读取本地用量。";
     } finally {
