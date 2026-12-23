@@ -113,7 +113,7 @@ async function run() {
       if (!prepared && !await prepareDesktop({ ...options, attach })) return false;
       lastDesktopAt = Date.now();
       if (!desktop) {
-        desktop = startDesktopOverlay({ debugPort: options.debugPort, store, widgetState, pageSessionIds });
+        desktop = startDesktopOverlay({ debugPort: options.debugPort, store, widgetState, pageSessionIds, resolveSession: analysis.resolve });
         void refreshLimits();
         void refreshResetProbability();
         resetTimer = setInterval(refreshResetProbability, RESET_PROBABILITY_REFRESH_MS);

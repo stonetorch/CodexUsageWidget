@@ -72,7 +72,7 @@ function quota(window: WindowName, row: SessionRow, metrics: Metrics | null): st
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return state === "available" ? "待估算" : "窗口未知";
   }
-  const lowerBound = estimate?.source === "observed-lower-bound";
+  const lowerBound = estimate?.source === "observed-lower-bound" || estimate?.source === "estimated-lower-bound";
   const displayed = lowerBound ? Math.floor(value * 100) / 100 : value;
   return `${lowerBound ? "≥" : "≈"}${percent.format(displayed)}%${estimate?.partialHistory ? "（已记录轮次）" : ""}`;
 }
@@ -104,6 +104,9 @@ function Tokens({ usage, label }: { usage?: Usage | null; label: string }) {
 function Session({ row }: { row: SessionRow }) {
   const turnLabel = row.running ? "正在运行" : "上一轮";
   const totalScope = row.running && row.turn ? "（不含进行中的轮次）" : "";
+  const conversation = row.conversationQuotaEstimate;
+  const excluded = Object.values(conversation ?? {}).some((item) => item?.excludesActive);
+  const quotaScope = conversation ? (excluded ? "（部分额度未计本轮）" : "") : totalScope;
   const when = row.updatedAt == null ? NaN : new Date(row.updatedAt).getTime();
   const metadata = [row.model, Number.isFinite(when) ? timestamp.format(when) : null].filter(Boolean).join(" · ");
   return (
@@ -117,7 +120,7 @@ function Session({ row }: { row: SessionRow }) {
         {metadata ? <Text muted size="xs">{metadata}</Text> : null}
         {row.failed ? <Text muted size="xs">会话用量暂不可用</Text> : (
           <Stack gap="sm">
-            <Quotas row={row} metrics={row} label={`会话合计${totalScope}`} />
+            <Quotas row={row} metrics={{ quotaEstimate: conversation ?? row.quotaEstimate }} label={`会话合计${quotaScope}`} />
             {row.turn ? <Quotas row={row} metrics={row.turn} label={turnLabel} /> :
               <Text muted size="xs">{turnLabel}暂无数据</Text>}
             <Collapsible title="用量详情">

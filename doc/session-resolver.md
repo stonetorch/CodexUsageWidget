@@ -32,3 +32,10 @@ resolveSession(query, sessions) 接收可信后端记录数组。可传 listSess
 请求接受非空字符串 sessionId、rolloutId、turnId、cwd、model、at、message。at 使用带时区的 ISO 时间，比较同一轮起止闭区间，只有一个端点时仅匹配该时刻。cwd 使用规范化绝对路径相等。message 仅在进程内与 lastUserMessage 或 message 折叠空白后比较，不进入 URL、日志或响应。摘要通常无消息，调用方不要强行附加。所有提供的条件都必须满足。
 
 返回 status、reason、sessionId 和去重排序的 candidates（仅 ID）。仅 matched 具有非空 sessionId。精确 ID 未命中不降级，冲突返回 conflict，证据不存在返回 unmatched。无效输入返回 invalid。共享 turn 即使弱条件缩至一项也保持 ambiguous，只有继承副本时返回 insufficient。单个弱条件不足，多个弱条件只产生 candidate 或 ambiguous。不得依据活跃、最新、排序或唯一工作区自动打开候选。
+
+
+## 接入方式
+
+Web 使用明确选择的会话 ID。dsh-TUI 只在 Codex 后端启用时取宿主线程 ID。Orca 用工作区范围列出会话，只有 SDK 返回的 ID 与 Codex thread ID 完全相同才显示关联。Desktop 提取当前可见对话标识并交给本机后端确认。URL 与可见编辑器冲突或可见会话不唯一时，浮窗不展示任何会话用量。
+
+本地接口 `POST /api/session/resolve` 接受上述线索 JSON，只返回解析状态、原因和候选 ID。前端应只在有明确匹配或用户选择后调用 `GET /api/session?id=…&recover=1`。现有索引有保留上限，单靠 turn ID 的匹配在 HTTP 层仍只作为候选。会话查询支持 `lineage`、`historyStatus`、逐轮来源和嵌套子代理诊断。临时 side 的实时事件采集还需要接入拥有该线程的 app-server 连接。

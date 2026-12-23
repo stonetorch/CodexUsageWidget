@@ -40,7 +40,7 @@ function quotaText(estimate, status) {
   if (status === "unlimited") return "不限";
   const percent = estimate?.percent;
   if (!Number.isFinite(percent) || percent < 0) return "未知";
-  const lowerBound = estimate.source === "observed-lower-bound";
+  const lowerBound = estimate.source === "observed-lower-bound" || estimate.source === "estimated-lower-bound";
   const amount = lowerBound ? `≥${percent}` : `≈${Number(percent.toPrecision(3))}`;
   return `${amount}%${estimate.partialHistory ? "（部分）" : ""}`;
 }
@@ -56,16 +56,18 @@ function total(summary) {
 export function displayRows(session, expanded) {
   const turn = session.activeTurn ?? session.turns.at(-1);
   const turnLabel = session.activeTurn ? "当前轮" : "上一轮";
-  // The session estimate covers completed turns. Keep the active estimate independent.
-  const quotaLabel = session.activeTurn ? "会话累计（不含本轮）" : "会话累计";
+  const conversation = session.conversationQuotaEstimate;
+  const excluded = Object.values(conversation ?? {}).some((item) => item?.excludesActive);
+  const quotaLabel = !conversation && session.activeTurn ? "会话累计（不含本轮）"
+    : excluded ? "会话累计（部分额度未计本轮）" : "会话累计";
   const rows = [
-    `${quotaLabel} ${quotaRow(session.quotaEstimate, session.quotaWindows)}`,
+    `${quotaLabel} ${quotaRow(conversation ?? session.quotaEstimate, session.quotaWindows)}`,
     `${turnLabel} ${quotaRow(turn?.quotaEstimate, session.quotaWindows)}`,
   ];
   if (expanded) {
     const usage = session.usageSummary;
     rows.push(
-      `会话合计 ${total(usage)}`,
+      `${session.activeTurn ? "已完成轮合计" : "会话合计"} ${total(usage)}`,
       `输入 ${tokens(usage?.inputTokens)} · 缓存命中 ${tokens(usage?.cachedInputTokens)}`,
       `输出 ${tokens(usage?.outputTokens)} · 推理 ${tokens(usage?.reasoningOutputTokens)}`,
     );

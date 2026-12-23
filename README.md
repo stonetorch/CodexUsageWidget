@@ -43,6 +43,14 @@ Stop Hook 会把事件写入 `%LOCALAPPDATA%\CodexUsageOverlay\hook-events`。�
 
 CDP 与用量服务端口都只监听本机回环地址。后台可访问 `GET http://127.0.0.1:47839/health` 查看运行状态：已保存轮次数、最近一次 Hook 错误类型，以及 state 最近成功写入时间和写入错误。
 
+## 插件
+
+- [Orca Desktop 侧栏](plugins/orca/README.md)按当前本地工作区列出历史和活跃会话。
+- [dsh-TUI 侧栏](plugins/dsh-tui/README.md)显示当前 Codex 会话和当前或上一轮的用量。
+- 两个插件都能复用已有本地后端。只启动后端时可用 `& .\dist\CodexUsageWidget.exe --headless`。
+
+[会话关系](doc/codex-lineage.md)和[会话定位规则](doc/session-resolver.md)说明怎样处理 fork、子代理和侧边对话，以及现有日志能恢复的范围。
+
 ## 数据来源
 
 | 数据 | 来源 |

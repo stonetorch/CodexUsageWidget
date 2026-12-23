@@ -30,6 +30,7 @@ internal static class Program
                     "main.mjs", "widget-overlay.mjs", "placement.mjs", "quota-estimator.mjs",
                     "hook-client.mjs", "hook-queue.mjs", "hook-queue-consumer.mjs",
                     "usage-analysis.mjs", "usage-dashboard.mjs", "desktop-overlay.mjs", "transcript-recovery.mjs",
+                    "session-resolver.mjs", "conversation-usage.mjs", "usage-lineage.mjs",
                 };
                 var okay = File.Exists(Path.Combine(root, "node.exe")) && required.All(file => File.Exists(Path.Combine(root, "src", file)));
                 File.WriteAllText(Path.Combine(root, "self-test.txt"), okay ? "ok" : "missing embedded files");

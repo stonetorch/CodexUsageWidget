@@ -100,6 +100,15 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.equal((await fetch(base + "/api/session?id=" + olderId)).status, 404);
     const recovered = await (await fetch(base + "/api/session?recover=1&id=" + olderId)).json();
     assert.equal(recovered.usageSummary.totalTokens, 110);
+    const resolve = (query) => fetch(base + "/api/session/resolve", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(query),
+    }).then((response) => response.json());
+    assert.equal((await resolve({ sessionId })).sessionId, sessionId);
+    const ambiguous = await resolve({ turnId });
+    assert.equal(ambiguous.status, "ambiguous");
+    assert.deepEqual(ambiguous.candidates, [sessionId, olderId]);
+    assert.equal((await resolve({ cwd: "C:/workspace" })).sessionId, null);
+    assert.equal((await resolve({ sessionId: olderId, model: "unrelated" })).status, "conflict");
     assert.equal((await fetch(base + "/api/sessions", { headers: { origin: "https://example.net" } })).status, 403);
     assert.equal((await fetch(base + "/desktop", {
       method: "POST", headers: { "x-cuo-launcher": "1", "x-cuo-attach": "1" },

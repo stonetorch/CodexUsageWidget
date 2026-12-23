@@ -31,17 +31,34 @@ export async function prepareDesktop(options) {
   return true;
 }
 
-export function startDesktopOverlay({ debugPort, store, widgetState, pageSessionIds }) {
+export function startDesktopOverlay({ debugPort, store, widgetState, pageSessionIds, resolveSession }) {
   const clients = new Map();
   const cleanedTargets = new Set();
+  const selections = new Map();
+  function stateFor(id, state = widgetState()) {
+    return { ...state, pageSelection: selections.get(id) ?? null };
+  }
+
   async function trackPageSession(id, client) {
+    let hint;
     try {
       const result = await client.evaluate("window.__CODEX_USAGE_WIDGET_SESSION__?.detectedSessionId || null");
-      const sessionId = result.result?.value;
-      if (typeof sessionId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) {
-        pageSessionIds.set(id, sessionId);
-      } else pageSessionIds.delete(id);
-    } catch { pageSessionIds.delete(id); }
+      hint = result.result?.value;
+    } catch { /* The next discovery will retry a navigated renderer. */ }
+    if (clients.get(id) !== client) return;
+    const previous = selections.get(id);
+    if (typeof hint !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(hint)) {
+      if (!previous) return;
+      selections.delete(id);
+      pageSessionIds.delete(id);
+    } else {
+      const { sessionId } = resolveSession({ sessionId: hint });
+      pageSessionIds.set(id, hint);
+      if (previous?.hint === hint && previous.sessionId === sessionId) return;
+      selections.set(id, { hint, sessionId });
+    }
+    try { await client.evaluate(updateSource(stateFor(id))); }
+    catch { /* Renderer may have navigated again. */ }
   }
   async function removeOverlay(target) {
     const client = new CdpClient(target.webSocketDebuggerUrl);
@@ -85,7 +102,7 @@ export function startDesktopOverlay({ debugPort, store, widgetState, pageSession
         try { await client.request("Page.enable"); } catch { /* Some webviews omit Page domain. */ }
         client.addEventListener("notification", (event) => {
           if (event.detail.method === "Page.frameNavigated" && !event.detail.params?.frame?.parentId) {
-            setTimeout(() => void client.evaluate(updateSource(widgetState())).catch(() => {}), 250);
+            setTimeout(() => void client.evaluate(updateSource(stateFor(target.id))).catch(() => {}), 250);
             return;
           }
           if (event.detail.method !== "Runtime.bindingCalled" || event.detail.params?.name !== "__codexUsageSaveSettings") return;
@@ -100,24 +117,26 @@ export function startDesktopOverlay({ debugPort, store, widgetState, pageSession
           if (clients.get(target.id) === client) {
             clients.delete(target.id);
             pageSessionIds.delete(target.id);
+            selections.delete(target.id);
           }
         });
         clients.set(target.id, client);
-        await client.evaluate(updateSource(widgetState()));
+        await client.evaluate(updateSource(stateFor(target.id)));
         await trackPageSession(target.id, client);
         console.log(`Injected usage UI into: ${target.title || target.url || target.id}`);
       } catch (error) {
         clients.get(target.id)?.close();
         clients.delete(target.id);
         pageSessionIds.delete(target.id);
+        selections.delete(target.id);
         console.warn(`Could not inject target ${target.id}: ${error.message}`);
       }
     }
   }
 
   async function pushState() {
-    const expression = updateSource(widgetState());
-    await Promise.allSettled([...clients.values()].map((client) => client.evaluate(expression)));
+    const state = widgetState();
+    await Promise.allSettled([...clients].map(([id, client]) => client.evaluate(updateSource(stateFor(id, state)))));
   }
 
   const onChange = () => { if (clients.size) void pushState(); };

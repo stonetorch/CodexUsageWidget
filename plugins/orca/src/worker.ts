@@ -17,6 +17,7 @@ type Detail = Metrics & {
   activeTurn?: Metrics | null;
   turns: Metrics[];
   quotaWindows?: SessionRow["windows"];
+  conversationQuotaEstimate?: SessionRow["conversationQuotaEstimate"];
 };
 
 class ApiError extends Error {}
@@ -103,6 +104,7 @@ async function readUsage(orca: OrcaWorkerApi, page: number, signal: AbortSignal)
       running: detail ? !!detail.activeTurn : !!session.running,
       windows: detail?.quotaWindows ?? {},
       quotaEstimate: detail?.quotaEstimate ?? null,
+      conversationQuotaEstimate: detail?.conversationQuotaEstimate ?? null,
       usageSummary: detail?.usageSummary ?? null,
       turn: turn ? { usageSummary: turn.usageSummary ?? null, quotaEstimate: turn.quotaEstimate ?? null } : null,
       failed: detail === null,

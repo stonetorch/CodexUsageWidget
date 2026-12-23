@@ -55,6 +55,15 @@ async function serveDashboard(request, response, dashboard) {
     response.writeHead(activated ? 204 : 409).end();
     return true;
   }
+  if (request.method === "POST" && url.pathname === "/api/session/resolve") {
+    let hints;
+    try { hints = await readJson(request); }
+    catch { sendJson(response, 400, { error: "invalid-json" }); return true; }
+    dashboard.onView();
+    const resolution = dashboard.analysis.resolve(hints);
+    sendJson(response, resolution.status === "invalid" ? 400 : 200, resolution);
+    return true;
+  }
   if (request.method !== "GET") return false;
   if (url.pathname === "/" || url.pathname === "/dashboard.js") {
     dashboard.onView();

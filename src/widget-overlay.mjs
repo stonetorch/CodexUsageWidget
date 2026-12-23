@@ -1,8 +1,10 @@
 import { toolbarPlacement, intersects } from "./placement.mjs";
+import { conversationQuota } from "./conversation-usage.mjs";
+export { conversationQuota } from "./conversation-usage.mjs";
 
 // Keep the user-facing version paired with the injected implementation version.
 // Bump both when a new overlay implementation is released.
-export const WIDGET_IMPLEMENTATION_VERSION = 25;
+export const WIDGET_IMPLEMENTATION_VERSION = 26;
 export const WIDGET_DISPLAY_VERSION = `v${WIDGET_IMPLEMENTATION_VERSION}`;
 
 export function messageMarker(value) {
@@ -23,24 +25,19 @@ export function messageMarker(value) {
 
 export function detectPageSessionId(doc, href) {
   const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-  for (const name of ["data-above-composer-conversation-id", "data-response-annotation-conversation", "data-conversation-id", "data-thread-id", "data-session-id"]) {
-    const ids = [...new Set([...doc.querySelectorAll(`[${name}]`)].map((element) => element.getAttribute(name)).filter((value) => uuid.test(value || "")))];
-    if (ids.length === 1) return ids[0];
-  }
-  const named = String(href || "").match(/(?:session|conversation|thread)(?:[_-]?id)?[=/:]([0-9a-f-]{36})(?![0-9a-f-])/i);
-  if (named && uuid.test(named[1])) return named[1];
-  // 兜底逻辑：仅在原有 DOM 唯一 ID 和 URL 提取均失效时，排除后台隐藏对话。
-  // 页面可能保留多个对话的 DOM；只接受可见元素中唯一的有效会话 ID，避免误选。
-  for (const name of ["data-above-composer-conversation-id", "data-response-annotation-conversation", "data-conversation-id", "data-thread-id", "data-session-id"]) {
+  const named = String(href || "").match(/(?:[/?#&])(?:session|conversation|thread)(?:[_-]?id)?[=/:]([0-9a-f-]{36})(?=$|[/?#&])/i);
+  const routeId = named && uuid.test(named[1]) ? named[1].toLowerCase() : null;
+  for (const name of ["data-above-composer-conversation-id", "data-response-annotation-conversation",
+    "data-conversation-id", "data-thread-id", "data-session-id"]) {
     const ids = [...new Set([...doc.querySelectorAll(`[${name}]`)].filter((element) => {
-      const rect = element.getBoundingClientRect?.();
-      const style = doc.defaultView?.getComputedStyle(element);
-      return rect?.width > 0 && rect.height > 0
-        && style?.visibility !== "hidden" && style?.visibility !== "collapse";
-    }).map((element) => element.getAttribute(name)).filter((value) => uuid.test(value || "")))];
-    if (ids.length === 1) return ids[0];
+      const rect = element.getBoundingClientRect();
+      const visibility = doc.defaultView?.getComputedStyle(element).visibility;
+      return rect.width > 0 && rect.height > 0 && visibility !== "hidden" && visibility !== "collapse";
+    }).map((element) => element.getAttribute(name)?.toLowerCase()).filter((value) => uuid.test(value || "")))];
+    if (ids.length > 1) return null;
+    if (ids.length === 1) return routeId && routeId !== ids[0] ? null : ids[0];
   }
-  return null;
+  return routeId;
 }
 
 export function isOrdinaryChat(doc) {
@@ -107,18 +104,6 @@ export function formatRemaining(window, windowStatus, windowLabel) {
   if (windowStatus === "unknown") return "未知";
   if (!Number.isFinite(window?.usedPercent)) return "--";
   return `${Math.max(0, 100 - window.usedPercent).toFixed(0)}%`;
-}
-
-// The session estimate covers completed history. Add the active turn only where both estimates exist.
-export function conversationQuota(quota, activeTurn, quotaWindows) {
-  return Object.fromEntries(["primary", "secondary"].map((window) => {
-    const history = quota?.[window];
-    if (!activeTurn || quotaWindows?.[window] === "unlimited" || !Number.isFinite(history?.percent)) return [window, history];
-    const active = activeTurn.quotaEstimate?.[window];
-    if (!Number.isFinite(active?.percent)) return [window, { ...history, excludesActive: true }];
-    const source = active.source === "observed-lower-bound" ? "estimated-lower-bound" : history.source;
-    return [window, { ...history, percent: history.percent + active.percent, source }];
-  }));
 }
 
 function bootstrap(state, place, overlaps, makeMarker, quotaText, remainingText, totalQuota, pageId, alertAt, ordinaryChat, newWorkChat, appMode, implementationVersion, displayVersion) {
@@ -215,21 +200,14 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, remainingText,
     for (const [id,activeTurn] of Object.entries(current.activeTurns||{})) {
       if (!sessions.some((s)=>s.sessionId===id)) sessions.push({sessionId:id,turns:[],activeTurn,updatedAt:activeTurn.updatedAt});
     }
-    sessions.sort((a,b)=>String(b.activeTurn?.updatedAt||b.updatedAt||"").localeCompare(String(a.activeTurn?.updatedAt||a.updatedAt||"")));
     const detectedSessionId=pageId(document,location.href);
-    const selected=(session,method)=>{window.__CODEX_USAGE_WIDGET_SESSION__={sessionId:session?.sessionId||null,detectedSessionId,method,activeTurnId:session?.activeTurn?.turnId||null,activeTurnKeys:Object.keys(current.activeTurns||{})};return session;};
-    if (detectedSessionId) {
-      const session=sessions.find((item)=>item.sessionId===detectedSessionId);
-      return selected(session||null,session?"page-id":"page-id-untracked");
-    }
-    const byUrl=sessions.find((s)=>s.sessionId && location.href.includes(s.sessionId));
-    if (byUrl) return selected(byUrl,"url");
-    const body=compact(document.body?.innerText);
-    const byActiveMessage=sessions.find((s)=>{const mark=messageMarker(s.activeTurn?.lastUserMessage);return mark.length>=16 && body.includes(mark);});
-    if (byActiveMessage) return selected(byActiveMessage,"active-user-message");
-    const byCompletedMessage=sessions.find((s)=>{const latest=[...(s.turns||[])].reverse().find((t)=>t.lastAssistantMessage);const mark=messageMarker(latest?.lastAssistantMessage);return mark.length>=16 && body.includes(mark);});
-    if (byCompletedMessage) return selected(byCompletedMessage,"completed-assistant-message");
-    return selected(sessions.length===1?sessions[0]:null,sessions.length===1?"single-session":"unmatched");
+    const confirmed=current.pageSelection;
+    const id=detectedSessionId && confirmed?.hint===detectedSessionId ? confirmed.sessionId : null;
+    const session=id ? sessions.find((item)=>item.sessionId===id) : null;
+    window.__CODEX_USAGE_WIDGET_SESSION__={sessionId:session?.sessionId||null,detectedSessionId,
+      method:session?"backend-match":detectedSessionId?"page-id-untracked":"unmatched",
+      activeTurnId:session?.activeTurn?.turnId||null,activeTurnKeys:Object.keys(current.activeTurns||{})};
+    return session;
   }
 
   function data() {

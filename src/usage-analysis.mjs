@@ -1,4 +1,6 @@
 import path from "node:path";
+import { resolveSession } from "./session-resolver.mjs";
+import { conversationQuota } from "./conversation-usage.mjs";
 import { usageView } from "./quota-estimator.mjs";
 import { normalizeRateLimitsResult } from "./transcript.mjs";
 import { recoverRecentTranscripts } from "./transcript-recovery.mjs";
@@ -42,7 +44,20 @@ const UNKNOWN_WINDOWS = Object.freeze({ primary: "unknown", secondary: "unknown"
 function turnView(turn) {
   if (!turn) return null;
   const { turnId, model, startedAt, completedAt, usageSource, usageSummary, quotaEstimate } = turn;
-  return { turnId, model, startedAt, completedAt, usageSource, usageSummary, quotaEstimate };
+  const { originSessionId, inherited, parentTurnId, rootTurnId, subagents } = turn;
+  return { turnId, model, startedAt, completedAt, usageSource, usageSummary, quotaEstimate,
+    originSessionId, inherited, parentTurnId, rootTurnId, subagents };
+}
+
+function sessionRecord(state, sessionId) {
+  const session = Object.hasOwn(state.sessions, sessionId) ? state.sessions[sessionId] : null;
+  const activeTurn = Object.hasOwn(state.activeTurns, sessionId) ? state.activeTurns[sessionId] : null;
+  if (!session && !activeTurn) return null;
+  return { ...session, sessionId, activeTurn, cwd: activeTurn?.cwd ?? session?.cwd ?? null };
+}
+
+function sessionIds(state) {
+  return [...new Set([...Object.keys(state.sessions), ...Object.keys(state.activeTurns)])];
 }
 
 export function createUsageAnalysis(store, { transcriptRoot } = {}) {
@@ -58,45 +73,71 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
     }
     return view;
   }
+  const retryAfter = new Map();
+  const recoveryFiles = new Map();
+  function findSession(sessionId, recover) {
+    let state = snapshot();
+    const now = Date.now();
+    const current = sessionRecord(state, sessionId);
+    const missingLineage = current?.lineage?.kind === "fork" && current.historyStatus !== "resolved";
+    if (recover && SESSION_ID.test(sessionId) && (!current || missingLineage) && !(retryAfter.get(sessionId) > now)) {
+      if (retryAfter.size >= 128) retryAfter.clear();
+      retryAfter.set(sessionId, now + 10_000);
+      recoverRecentTranscripts({ store, root: transcriptRoot, seenFiles: recoveryFiles,
+        prioritySessionIds: new Set([sessionId]), targetedOnly: true });
+      state = snapshot();
+    }
+    return { state, record: sessionRecord(state, sessionId) };
+  }
+
   return {
     snapshot,
     accountLimits: displayLimits,
+    resolve(query, { recover = false } = {}) {
+      if (query && typeof query.sessionId === "string" && Object.keys(query).length === 1) {
+        const { record } = findSession(query.sessionId, recover);
+        return resolveSession(query, record ? [record] : []);
+      }
+      const state = snapshot();
+      const result = resolveSession(query, sessionIds(state).map((id) => sessionRecord(state, id)));
+      // Only a limited history is indexed. A turn alone cannot prove globally unique ownership.
+      return result.status === "matched" && result.reason === "turnId"
+        ? { ...result, status: "candidate", reason: "retained_history_only", sessionId: null } : result;
+    },
     listSessions({ cwd } = {}) {
       const state = snapshot();
-      return [...new Set([...Object.keys(state.sessions), ...Object.keys(state.activeTurns)])]
-        .map((sessionId) => {
-          const session = state.sessions[sessionId];
-          const active = state.activeTurns[sessionId];
+      return sessionIds(state)
+        .map((id) => {
+          const session = sessionRecord(state, id);
           return {
-            sessionId,
-            model: active?.model ?? session?.model ?? null,
-            cwd: active?.cwd ?? session?.cwd ?? null,
-            updatedAt: active?.updatedAt ?? session?.usageUpdatedAt ?? session?.updatedAt ?? null,
-            running: !!active,
+            sessionId: id,
+            model: session.activeTurn?.model ?? session.model ?? null,
+            cwd: session.cwd,
+            updatedAt: session.activeTurn?.updatedAt ?? session.usageUpdatedAt ?? session.updatedAt ?? null,
+            running: !!session.activeTurn,
+            lineage: session.lineage ?? session.activeTurn?.lineage ?? null,
           };
         })
         .filter((session) => cwd == null || withinWorkspace(session.cwd, cwd))
         .sort((left, right) => String(right.updatedAt || "").localeCompare(String(left.updatedAt || "")));
     },
     session(sessionId, { recover = false } = {}) {
-      let state = snapshot();
-      if (recover && !Object.hasOwn(state.sessions, sessionId) && !Object.hasOwn(state.activeTurns, sessionId)
-        && SESSION_ID.test(sessionId)) {
-        recoverRecentTranscripts({ store, root: transcriptRoot, prioritySessionIds: new Set([sessionId]), targetedOnly: true });
-        state = snapshot();
-      }
-      const session = Object.hasOwn(state.sessions, sessionId) ? state.sessions[sessionId] : null;
-      const active = Object.hasOwn(state.activeTurns, sessionId) ? state.activeTurns[sessionId] : null;
-      if (!session && !active) return null;
+      const { state, record } = findSession(sessionId, recover);
+      if (!record || resolveSession({ sessionId }, [record]).status !== "matched") return null;
+      const { activeTurn } = record;
       return {
         sessionId,
-        model: active?.model ?? session?.model ?? null,
-        cwd: active?.cwd ?? session?.cwd ?? null,
-        usageSummary: session?.usageSummary ?? null,
-        quotaEstimate: session?.quotaEstimate ?? null,
+        model: activeTurn?.model ?? record.model ?? null,
+        cwd: record.cwd,
+        usageSummary: record.usageSummary ?? null,
+        quotaEstimate: record.quotaEstimate ?? null,
+        conversationQuotaEstimate: conversationQuota(record.quotaEstimate, activeTurn, state.quotaWindows),
         quotaWindows: state.quotaWindows,
-        activeTurn: turnView(active),
-        turns: (session?.turns || []).map(turnView),
+        lineage: record.lineage ?? activeTurn?.lineage ?? null,
+        historyStatus: record.historyStatus ?? null,
+        unattributedSubagents: record.unattributedSubagents ?? activeTurn?.unattributedSubagents ?? [],
+        activeTurn: turnView(activeTurn),
+        turns: (record.turns || []).map(turnView),
       };
     },
   };

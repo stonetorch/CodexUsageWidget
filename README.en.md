@@ -43,6 +43,14 @@ The Stop hook queues events in `%LOCALAPPDATA%\CodexUsageOverlay\hook-events`, i
 
 Both the CDP and usage service ports bind to loopback only. For runtime status, `GET http://127.0.0.1:47839/health` reports saved turn count, the last hook error type, and when state was last written successfully, plus any write error.
 
+## Plugins
+
+- The [Orca Desktop sidebar](plugins/orca/README.md) lists historical and active sessions in the current local workspace.
+- The [dsh-TUI panel](plugins/dsh-tui/README.md) shows the current Codex session and its active or previous turn.
+- Both plugins share the loopback backend. Start it by itself with `& .\dist\CodexUsageWidget.exe --headless`.
+
+See [session lineage](doc/codex-lineage.md) and [session resolution](doc/session-resolver.md) for fork, subagent, and side-conversation coverage (Chinese).
+
 ## Where the data comes from
 
 | Data | Source |

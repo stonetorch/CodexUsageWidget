@@ -1,4 +1,5 @@
-import { conversationQuota, formatQuota, formatRemaining } from "./widget-overlay.mjs";
+import { conversationQuota } from "./conversation-usage.mjs";
+import { formatQuota, formatRemaining } from "./widget-overlay.mjs";
 
 export const dashboardHtml = `<!doctype html>
 <html lang="zh-CN">
@@ -126,7 +127,7 @@ function dashboard(quotaText, remainingText, totalQuota) {
     if (!session) return;
     const windows = session.quotaWindows;
     const activeTurn = session.activeTurn;
-    const quota = totalQuota(session.quotaEstimate, activeTurn, windows);
+    const quota = session.conversationQuotaEstimate ?? totalQuota(session.quotaEstimate, activeTurn, windows);
     const turns = session.turns || [];
     const latestQuota = (activeTurn || turns.at(-1))?.quotaEstimate;
     const partial = [quota?.primary, quota?.secondary]
@@ -142,7 +143,9 @@ function dashboard(quotaText, remainingText, totalQuota) {
       partial ? "会话累计仅含已记录用量，按完整额度窗口折算。" : "会话累计按完整额度窗口折算。",
       excludesActive ? "部分窗口的会话累计尚未计入本轮。" : "",
     ].filter(Boolean).join(" ");
-    element("identity").textContent = [session.cwd, session.sessionId].filter(Boolean).join(" · ");
+    const relation = session.lineage?.attached ? "附属对话" : session.lineage?.kind === "fork" ? "分支"
+      : session.lineage?.kind === "subagent" ? "子代理" : null;
+    element("identity").textContent = [session.cwd, session.sessionId, relation].filter(Boolean).join(" · ");
     fillMetrics(element("totals"), session.usageSummary, session.model);
     const rows = [...turns].reverse().map((turn) => ({ turn, active: false }));
     if (activeTurn) rows.unshift({ turn: activeTurn, active: true });
@@ -153,10 +156,15 @@ function dashboard(quotaText, remainingText, totalQuota) {
       details.dataset.id = turn.turnId;
       details.open = expanded.has(turn.turnId);
       const title = document.createElement("summary");
-      title.textContent = active ? "运行中" : dateText(turn.completedAt);
+      title.textContent = active ? "运行中" : dateText(turn.completedAt) + (turn.inherited ? "（继承）" : "");
       const list = document.createElement("dl");
       fillMetrics(list, turn.usageSummary, turn.model);
       details.append(title, list);
+      if (turn.subagents?.length) {
+        const children = document.createElement("p");
+        children.textContent = "子代理记录 " + turn.subagents.length + " 条，独立统计。";
+        details.append(children);
+      }
       row.insertCell().append(details);
       for (const value of [primaryQuota(turn.quotaEstimate, windows), secondaryQuota(turn.quotaEstimate, windows)]) row.insertCell().textContent = value;
       return row;
