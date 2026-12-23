@@ -52,6 +52,18 @@ test("Terra has its own reference weights and can calibrate from observations", 
   assert.equal(estimateTurnQuota(t, c).primary.percent, 2);
 });
 
+test("current standard prices cover GPT-6.3 Astra, GPT-6.2, GPT-6.1 Terra and GPT-6 Astra", () => {
+  const usage = { input_tokens: 1_000_000, cached_input_tokens: 500_000,
+    cache_write_input_tokens: 100_000, output_tokens: 100_000 };
+  for (const [model, expected] of [["gpt-6.3-astra", 8.4], ["gpt-6.2-sol", 2.1], ["gpt-6.2-astra", 8.4],
+    ["gpt-6.1-terra", 1.05], ["gpt-6-astra", 10.75]]) {
+    assert.ok(Math.abs(usageSummary(usage, model).referenceCost - expected) < 1e-12);
+    assert.ok(Math.abs(usageSummary(usage, `${model}-2026-11-01`).referenceCost - expected) < 1e-12);
+    const t = turn({ model, input: 100_000, delta: 2 });
+    assert.equal(estimateTurnQuota(t, calibration({ s: session([t], model) })).primary.percent, 2);
+  }
+});
+
 test("both Luna models use their own reference weights and calibration", () => {
   const usage = { input_tokens: 1_000_000, cached_input_tokens: 500_000,
     cache_write_input_tokens: 100_000, output_tokens: 100_000 };

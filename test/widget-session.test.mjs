@@ -1,7 +1,66 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { messageMarker, detectPageSessionId, updateSource, formatQuota, resetAlert, WIDGET_DISPLAY_VERSION, WIDGET_IMPLEMENTATION_VERSION } from "../src/widget-overlay.mjs";
+import { messageMarker, detectPageSessionId, detectAppMode, isOrdinaryChat, isNewWorkChat, updateSource, formatQuota, resetAlert, WIDGET_DISPLAY_VERSION, WIDGET_IMPLEMENTATION_VERSION } from "../src/widget-overlay.mjs";
 import { isCodexAppTarget } from "../src/cdp-client.mjs";
+
+test("app mode uses the visible switch and ignores cached hidden views", () => {
+  const item = (label, visible = true) => ({ getAttribute: () => label,
+    getBoundingClientRect: () => ({ width: visible ? 100 : 0, height: visible ? 30 : 0 }), visibility: "visible" });
+  let elements = [item("切换模式，当前模式：Codex", false), item("切换模式，当前模式：ChatGPT")];
+  const doc = { querySelectorAll: () => elements, defaultView: { getComputedStyle: (element) => element } };
+  assert.equal(detectAppMode(doc), "chatgpt");
+  elements = [item("切换模式，当前模式：ChatGPT", false), item("切换模式，当前模式：Codex")];
+  assert.equal(detectAppMode(doc), "codex");
+  elements = [item("Switch mode, current mode: ChatGPT")];
+  assert.equal(detectAppMode(doc), "chatgpt");
+  elements = [item("切换模式，当前模式：ChatGPT", false)];
+  assert.equal(detectAppMode(doc), null);
+  assert.match(updateSource({}), /lastAppMode==="chatgpt"/);
+});
+
+test("ordinary ChatGPT composer hides the overlay without confusing cached or Work composers", () => {
+  const element = (label, visible = true, visibility = "visible") => ({
+    getAttribute: () => label,
+    getBoundingClientRect: () => ({ width: visible ? 500 : 0, height: visible ? 40 : 0 }),
+    visibility,
+  });
+  let elements = [element("询问 ChatGPT"), element("使用 ChatGPT Work", false)];
+  const doc = { querySelectorAll: () => elements, defaultView: { getComputedStyle: (item) => item } };
+  assert.equal(isOrdinaryChat(doc), true);
+  elements = [element("询问 ChatGPT", false), element("使用 ChatGPT Work")];
+  assert.equal(isOrdinaryChat(doc), false);
+  elements = [element("Ask ChatGPT")];
+  assert.equal(isOrdinaryChat(doc), true);
+  elements = [element("询问 ChatGPT", true, "hidden")];
+  assert.equal(isOrdinaryChat(doc), false);
+  elements = [element("使用 ChatGPT Work"), element("Codex")];
+  assert.equal(isOrdinaryChat(doc), false);
+  assert.match(updateSource({}), /"ordinary-chat"/);
+});
+
+test("only the visible new Work composer hides the overlay", () => {
+  const element = (label, visible = true, text = "") => ({
+    getAttribute: () => label,
+    getBoundingClientRect: () => ({ width: visible ? 100 : 0, height: visible ? 30 : 0 }),
+    visibility: "visible", textContent: text,
+  });
+  const work = element("使用 ChatGPT Work");
+  const button = element(null, true, "工作");
+  const group = { ...element("撰写器模式"), querySelectorAll: () => [button] };
+  let composers = [work], groups = [group];
+  const doc = { querySelectorAll: (selector) => selector === "[role=group]" ? groups : composers,
+    defaultView: { getComputedStyle: (item) => item } };
+  assert.equal(isNewWorkChat(doc), true);
+  groups = [];
+  assert.equal(isNewWorkChat(doc), false);
+  groups = [{ ...group, ...element("撰写器模式", false) }];
+  assert.equal(isNewWorkChat(doc), false);
+  groups = [group]; composers = [element("使用 ChatGPT Work", false)];
+  assert.equal(isNewWorkChat(doc), false);
+  composers = [element("询问 ChatGPT")];
+  assert.equal(isNewWorkChat(doc), false);
+  assert.match(updateSource({}), /"new-work-chat"/);
+});
 
 test("session marker matches rendered Markdown text", () => {
   const transcript = "我建议把估算改成“**价格加权的 token 成本 + 按模型、按额度窗口分别学习的换算系数**”。这符合你的四个假设。";

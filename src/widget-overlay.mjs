@@ -2,7 +2,7 @@ import { toolbarPlacement, intersects } from "./placement.mjs";
 
 // Keep the user-facing version paired with the injected implementation version.
 // Bump both when a new overlay implementation is released.
-export const WIDGET_IMPLEMENTATION_VERSION = 21;
+export const WIDGET_IMPLEMENTATION_VERSION = 24;
 export const WIDGET_DISPLAY_VERSION = `v${WIDGET_IMPLEMENTATION_VERSION}`;
 
 export function messageMarker(value) {
@@ -43,6 +43,44 @@ export function detectPageSessionId(doc, href) {
   return null;
 }
 
+export function isOrdinaryChat(doc) {
+  return [...doc.querySelectorAll("[role=textbox],textarea")].some((element) => {
+    const rect = element.getBoundingClientRect();
+    const visibility = doc.defaultView.getComputedStyle(element).visibility;
+    const label = (element.getAttribute("aria-label") || "").trim();
+    return rect.width > 0 && rect.height > 0 && visibility !== "hidden" && visibility !== "collapse"
+      && /^(询问 ChatGPT|Ask ChatGPT)$/i.test(label);
+  });
+}
+
+export function isNewWorkChat(doc) {
+  const visible = (element) => {
+    const rect = element.getBoundingClientRect();
+    const visibility = doc.defaultView.getComputedStyle(element).visibility;
+    return rect.width > 0 && rect.height > 0 && visibility !== "hidden" && visibility !== "collapse";
+  };
+  const workComposer = [...doc.querySelectorAll("[role=textbox],textarea")].some((element) =>
+    visible(element) && /^(使用 ChatGPT Work|Use ChatGPT Work)$/i.test((element.getAttribute("aria-label") || "").trim()));
+  if (!workComposer) return false;
+  return [...doc.querySelectorAll("[role=group]")].some((group) =>
+    visible(group) && /^(撰写器模式|Composer mode)$/i.test((group.getAttribute("aria-label") || "").trim())
+    && [...group.querySelectorAll("button[aria-pressed=true]")].some((button) =>
+      visible(button) && /^(工作|Work)$/i.test((button.textContent || "").trim())));
+}
+
+export function detectAppMode(doc) {
+  for (const element of doc.querySelectorAll("button[aria-label]")) {
+    const rect = element.getBoundingClientRect();
+    const visibility = doc.defaultView.getComputedStyle(element).visibility;
+    if (!rect.width || !rect.height || visibility === "hidden" || visibility === "collapse") continue;
+    const label = (element.getAttribute("aria-label") || "").trim();
+    if (!/当前模式|current mode/i.test(label)) continue;
+    if (/(?:：|:)\s*ChatGPT\s*$/i.test(label)) return "chatgpt";
+    if (/(?:：|:)\s*Codex\s*$/i.test(label)) return "codex";
+  }
+  return null;
+}
+
 // 48 小时内重置概率达到 70% 时，胶囊浮窗上出现 ⚡ 提示。
 // 阈值写成默认参数：这个函数会被 toString() 序列化进注入表达式，不能引用模块常量。
 export function resetAlert(probability, threshold = 0.7) {
@@ -59,7 +97,7 @@ export function formatQuota(estimate) {
   return `约 ${value >= 10 ? value.toFixed(1) : value >= 1 ? value.toFixed(2) : value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%`;
 }
 
-function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertAt, implementationVersion, displayVersion) {
+function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertAt, ordinaryChat, newWorkChat, appMode, implementationVersion, displayVersion) {
   if (window.__codexUsageOverlayV2) { window.__codexUsageOverlayV2.update(state); return; }
   let current = state || {};
   let lastCdpUpdateAt = Date.now();
@@ -71,6 +109,7 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
   let settingsPage = false;
   let resetPage = false;
   let scheduled;
+  let lastAppMode = null;
   const turnHosts = new Map();
   const host = document.createElement("span");
   host.id = "codex-usage-widget";
@@ -307,11 +346,22 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
     }
   }
 
-  function ensure() {scheduled=null;if (!document.body) return;data();placeMain();placeSidebar();placeTurns();}
+  function ensure() {
+    scheduled=null;if (!document.body) return;
+    const detectedMode=appMode(document);
+    if (detectedMode) lastAppMode=detectedMode;
+    const hiddenReason=detectedMode==="codex"?null:detectedMode==="chatgpt"?"chatgpt-mode":ordinaryChat(document)?"ordinary-chat":newWorkChat(document)?"new-work-chat":lastAppMode==="chatgpt"?"chatgpt-mode":null;
+    if (hiddenReason) {
+      host.hidden=true;side.hidden=true;for (const item of turnHosts.values()) item.hidden=true;
+      window.__CODEX_USAGE_WIDGET_DEBUG__={status:"hidden",reason:hiddenReason};
+      return;
+    }
+    data();placeMain();placeSidebar();placeTurns();
+  }
   function schedule() {clearTimeout(scheduled);scheduled=setTimeout(ensure,120);}
   const sizeObserver=new ResizeObserver(schedule);
   const observer=new MutationObserver(schedule);
-  observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class","aria-label","placeholder","data-placeholder","data-conversation-id","data-thread-id"]});
+  observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class","aria-label","aria-pressed","placeholder","data-placeholder","data-conversation-id","data-thread-id"]});
   const fallback=setInterval(()=>{if(!document.hidden)ensure();},20_000);
   const onScroll=()=>{if(!document.hidden)schedule();};
   const onPointer=(event)=>{if(open&&!event.composedPath().includes(host)){open=false;settingsPage=false;resetPage=false;schedule();}};
@@ -339,7 +389,7 @@ function bootstrap(state, place, overlaps, makeMarker, quotaText, pageId, alertA
   ensure();
 }
 
-const helpers=`(${toolbarPlacement.toString()}),(${intersects.toString()}),(${messageMarker.toString()}),(${formatQuota.toString()}),(${detectPageSessionId.toString()}),(${resetAlert.toString()})`;
+const helpers=`(${toolbarPlacement.toString()}),(${intersects.toString()}),(${messageMarker.toString()}),(${formatQuota.toString()}),(${detectPageSessionId.toString()}),(${resetAlert.toString()}),(${isOrdinaryChat.toString()}),(${isNewWorkChat.toString()}),(${detectAppMode.toString()})`;
 const serialize=(state)=>JSON.stringify(state).replaceAll("<","\\u003c");
 export function injectionSource(state) {return `(${bootstrap.toString()})(${serialize(state)},${helpers},${WIDGET_IMPLEMENTATION_VERSION},${JSON.stringify(WIDGET_DISPLAY_VERSION)})`;}
 export function updateSource(state) {const data=serialize(state);return `window.__codexUsageOverlay?.destroy();if(window.__codexUsageOverlayV2?.version!==${WIDGET_IMPLEMENTATION_VERSION})window.__codexUsageOverlayV2?.destroy();window.__codexUsageOverlayV2?window.__codexUsageOverlayV2.update(${data}):(${bootstrap.toString()})(${data},${helpers},${WIDGET_IMPLEMENTATION_VERSION},${JSON.stringify(WIDGET_DISPLAY_VERSION)})`;}
