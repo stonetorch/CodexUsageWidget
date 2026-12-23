@@ -55,13 +55,24 @@ test("queries only the current thread and rejects unrelated DTOs", async () => {
   assert.match(disconnected.message, /暂不可用/);
 });
 
-test("formats active or most recent turn, unlimited and unknown windows", () => {
-  const rows = displayRows(session, false);
-  assert.deepEqual(rows, ["5h 不限 · 1w ≈1.25%", "会话合计 ≈1,234 Token", "当前轮 75 Token", "5h 不限 · 1w ≈1.25%"]);
-  const last = displayRows({ ...session, activeTurn: null, quotaWindows: { primary: "unknown", secondary: "available" } }, true);
-  assert.equal(last[0], "5h 未知 · 1w ≈1.25%");
-  assert.equal(last[2], "上一轮 66 Token");
+test("collapsed view shows only separate session and active-turn quotas", () => {
+  const active = {
+    ...session,
+    activeTurn: { ...turn, quotaEstimate: { secondary: { percent: 0.5, source: "observed-lower-bound" } } },
+  };
+  assert.deepEqual(displayRows(active, false), [
+    "会话累计（不含本轮） 5h 不限 · 1w ≈1.25%",
+    "当前轮 5h 不限 · 1w ≥0.5%",
+  ]);
+});
+
+test("uses known estimates for unknown or omitted windows and shows token details only when expanded", () => {
+  const closed = { ...session, activeTurn: null, quotaWindows: { primary: "unknown" } };
+  const last = displayRows(closed, true);
+  assert.equal(last[0], "会话累计 5h ≈5% · 1w ≈1.25%");
+  assert.equal(last[1], "上一轮 5h 未知 · 1w 未知");
+  assert.deepEqual(displayRows(closed, false), last.slice(0, 2));
+  assert.ok(last.includes("会话合计 ≈1,234 Token"));
   assert.ok(last.includes("输入 — · 缓存命中 700"));
-  assert.ok(last.includes("上一轮明细"));
-  assert.equal(displayRows({ ...session, quotaWindows: undefined }, false)[0], "5h 未知 · 1w 未知");
+  assert.ok(last.includes("上一轮 66 Token"));
 });
