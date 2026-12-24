@@ -98,7 +98,9 @@ test("switches all session meters from the sidebar header and uses the mode retu
     assert.ok(tree.indexOf('"Badge"') < tree.indexOf("示例工作区 5h ≈10%"));
     assert.ok(view.find({ type: "Progress", label: "示例工作区 5h ≈10% · 第 1 段" }));
     assert.ok(view.find({ type: "Progress", label: "示例工作区 1w ≈15% · 第 1 段" }));
-    assert.ok(view.findAll({ type: "Box" }).every(({ props }) => props.width === "20%"));
+    const columns = view.findAll({ type: "Box" });
+    assert.equal(columns.length, 35);
+    assert.ok(columns.every(({ props }) => props.width === "20%" && props.shrink === true));
     await view.press({ type: "IconButton", label: "切换到旧版进度条" });
     assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [10, 15, 2.75, 0.5, 100, 3.4, 0]);
     assert.equal(view.find({ type: "Text", text: "×6" }), null);

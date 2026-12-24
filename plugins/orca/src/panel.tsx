@@ -153,12 +153,15 @@ function QuotaMeter({ window, row, metrics, scope, mode }: {
         <>
           {Array.from({ length: visibleRows }, (_, row) => {
             const remaining = Math.min(100, progress - row * 100);
+            const filledColumns = Math.ceil(remaining / 20);
             return (
               <Row key={row} gap="xs">
-                {Array.from({ length: Math.ceil(remaining / 20) }, (_, index) => (
+                {Array.from({ length: 5 }, (_, index) => (
                   <Box key={index} width="20%" shrink>
-                    <Progress label={`${meterLabel} · 第 ${row * 5 + index + 1} 段`} labelHidden
-                      value={Math.min(100, (remaining - index * 20) * 5)} />
+                    {index < filledColumns ? (
+                      <Progress label={`${meterLabel} · 第 ${row * 5 + index + 1} 段`} labelHidden
+                        value={Math.min(100, (remaining - index * 20) * 5)} />
+                    ) : null}
                   </Box>
                 ))}
               </Row>
