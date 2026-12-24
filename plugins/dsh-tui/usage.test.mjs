@@ -107,7 +107,7 @@ test("shows completed-history totals and the active turn when the full estimate 
     "已完成轮合计", "5h 不限", "1w ≈1.25%", "▌░░░░░░░",
     "当前轮", "5h 不限", "1w ≥0.5%", "▎░░░░░░░",
   ]);
-  assert.equal(statusSummary(active), "5h/1w  合计† 不限/≈1.25%  当前 不限/≥0.5%");
+  assert.equal(statusSummary(active), " 合计† 不限/≈1.25%  当前 不限/≥0.5%");
 });
 
 test("prioritizes the conversation estimate and marks partial or excluded values", () => {
@@ -119,7 +119,7 @@ test("prioritizes the conversation estimate and marks partial or excluded values
       secondary: { percent: 0, excludesActive: true },
     },
   };
-  assert.equal(statusSummary(active), "5h/1w  合计† ≈125%*/≈0%  当前 ≈5%/≈1.25%");
+  assert.equal(statusSummary(active), " 合计† ≈125%*/≈0%  当前 ≈5%/≈1.25%");
   assert.deepEqual(displayRows(active, false, 10), [
     "会话合计†", "5h ≈125%（部分）", "███████ ×6", "██▌░░░░░░░", "1w ≈0%", "░░░░░░░░░░",
     "当前轮", "5h ≈5%", "██▌░░░░░░░", "1w ≈1.25%", "▋░░░░░░░░░",
@@ -182,5 +182,5 @@ test("uses known estimates for unknown or omitted windows and shows token detail
   assert.ok(last.includes("会话合计 ≈1,234 Token"));
   assert.ok(last.includes("输入 — · 缓存命中 700"));
   assert.ok(last.includes("上一轮 66 Token"));
-  assert.equal(statusSummary(closed), "5h/1w  合计 ≈5%/≈1.25%  上轮 未知/未知");
+  assert.equal(statusSummary(closed), " 合计 ≈5%/≈1.25%  上轮 未知/未知");
 });

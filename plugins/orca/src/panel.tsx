@@ -2,7 +2,7 @@ import {
   atom, Badge, Box, Button, Heading, IconButton, List, ListItem, on, plugin, read, Row, set,
   Progress, Separator, Stack, Text, update, type PanelContext,
 } from "orca";
-import type { Metrics, QuotaBarMode, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
+import type { Metrics, QuotaBarMode, QuotaMetrics, SessionRow, Snapshot, Usage, WindowName } from "./protocol";
 
 const nextBarMode = {
   horizontal: { mode: "classic", label: "切换到旧版进度条", icon: "activity" },
@@ -115,7 +115,7 @@ export function setup(ctx: PanelContext): () => void {
 }
 
 function QuotaMeter({ window, row, metrics, scope, mode }: {
-  window: WindowName; row: SessionRow; metrics: Metrics; scope: string; mode: QuotaBarMode;
+  window: WindowName; row: QuotaMetrics; metrics: Metrics; scope: string; mode: QuotaBarMode;
 }) {
   const classic = mode === "classic";
   const label = window === "primary" ? "5h" : "1w";
@@ -183,7 +183,7 @@ function QuotaMeter({ window, row, metrics, scope, mode }: {
   );
 }
 
-function Quotas({ row, metrics, label, mode }: { row: SessionRow; metrics: Metrics; label: string; mode: QuotaBarMode }) {
+function Quotas({ row, metrics, label, mode }: { row: QuotaMetrics; metrics: Metrics; label: string; mode: QuotaBarMode }) {
   return (
     <Stack gap="xs">
       <Text size="sm" weight="semibold">{label}</Text>
@@ -292,10 +292,18 @@ export default function Panel() {
         </Stack>
       ) : (
         <Stack gap="md">
-          <Row justify="between" align="center" gap="sm">
-            <Text size="sm" weight="semibold" truncate>{result.name}</Text>
-            <Badge>{result.total} 个会话</Badge>
-          </Row>
+          <Stack gap="xs">
+            <Row justify="between" align="center" gap="sm">
+              <Text size="sm" weight="semibold" truncate>{result.name}</Text>
+              <Badge>{result.total} 个会话</Badge>
+            </Row>
+            {result.project ? (
+              <>
+                <QuotaMeter window="primary" row={result.project} metrics={result.project} scope={result.name} mode={mode ?? "segmented"} />
+                <QuotaMeter window="secondary" row={result.project} metrics={result.project} scope={result.name} mode={mode ?? "segmented"} />
+              </>
+            ) : null}
+          </Stack>
           {!result.total ? <Text muted>此工作区暂无用量记录。</Text> : null}
           {result.rows.length ? (
             <List label="Codex 会话">

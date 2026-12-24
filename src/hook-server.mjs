@@ -110,12 +110,12 @@ async function serveDashboard(request, response, dashboard, store) {
   }
   if (url.pathname === "/api/sessions") {
     dashboard.onView();
-    let sessions = await dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") });
+    let { sessions, project } = await dashboard.analysis.listSessions({ cwd: url.searchParams.get("cwd") });
     if (url.searchParams.get("preview") === "1") {
       const titles = await dashboard.analysis.sessionTitles();
       sessions = sessions.map((session) => ({ ...session, title: titles.get(session.sessionId) ?? null }));
     }
-    sendJson(response, 200, { sessions, quotaBarMode: store.quotaBarMode });
+    sendJson(response, 200, { sessions, project, quotaBarMode: store.quotaBarMode });
     return true;
   }
   if (url.pathname === "/api/session" && url.searchParams.has("id")) {

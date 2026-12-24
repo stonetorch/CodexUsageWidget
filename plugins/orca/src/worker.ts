@@ -148,7 +148,7 @@ async function readUsage(
   }));
   const mode = payload.quotaBarMode;
   return {
-    state: "ready", name: workspace.name, page: index, pages, total: sorted.length, rows,
+    state: "ready", name: workspace.name, page: index, pages, total: sorted.length, rows, project: payload.project,
     ...(isQuotaBarMode(mode) ? { quotaBarMode: mode } : {}),
   };
 }

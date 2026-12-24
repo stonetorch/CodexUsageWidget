@@ -62,6 +62,35 @@ function sessionIds(state) {
   return [...new Set([...Object.keys(state.sessions), ...Object.keys(state.activeTurns)])];
 }
 
+function projectQuota(state, sessions) {
+  const records = sessions.map(({ sessionId }) => sessionRecord(state, sessionId));
+  const turns = records.flatMap(({ turns = [], activeTurn }) => [
+    ...turns.filter((turn) => !turn.inherited),
+    ...(activeTurn && !turns.some((turn) => turn.turnId === activeTurn.turnId && !turn.inherited) ? [activeTurn] : []),
+  ]);
+  const partialHistory = records.some((record) => record.historyTruncated
+    || (record.lineage?.kind !== "fork" && record.quotaEstimate?.primary?.partialHistory));
+  const quotaEstimate = Object.fromEntries(["primary", "secondary"].map((window) => {
+    let total = 0;
+    let estimated = 0;
+    let lowerBound = false;
+    for (const turn of turns) {
+      const estimate = turn.quotaEstimate?.[window];
+      if (!Number.isFinite(estimate?.percent)) continue;
+      total += estimate.percent;
+      estimated++;
+      lowerBound ||= estimate.source === "observed-lower-bound" || estimate.source === "estimated-lower-bound";
+    }
+    const incomplete = partialHistory || estimated < turns.length;
+    return [window, {
+      percent: estimated ? total : sessions.length ? null : 0,
+      partialHistory: incomplete,
+      source: incomplete || lowerBound ? "estimated-lower-bound" : "calibrated",
+    }];
+  }));
+  return { windows: state.quotaWindows, quotaEstimate };
+}
+
 export function createUsageAnalysis(store, { transcriptRoot } = {}) {
   const previews = createSessionPreviews(transcriptRoot);
   const views = new Map();
@@ -131,7 +160,8 @@ export function createUsageAnalysis(store, { transcriptRoot } = {}) {
         .filter((session) => cwd == null || withinWorkspace(session.cwd, cwd))
         .sort((left, right) => String(right.updatedAt || "").localeCompare(String(left.updatedAt || "")));
       const reviews = await readReviewSessionIds(sessions.map(({ sessionId }) => sessionId), transcriptRoot);
-      return sessions.filter(({ sessionId }) => !reviews.has(sessionId));
+      const visible = sessions.filter(({ sessionId }) => !reviews.has(sessionId));
+      return { sessions: visible, ...(cwd == null ? {} : { project: projectQuota(state, visible) }) };
     },
     session(sessionId, { recover = false, compareQuota = false } = {}) {
       const { state, record } = findSession(sessionId, recover);

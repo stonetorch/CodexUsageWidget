@@ -19,6 +19,9 @@ const olderId = "4ddff8bd-2e34-4096-89ab-5a85c911e306";
 const reviewId = "4ddff8bd-2e34-4096-89ab-5a85c911e307";
 const legacyReviewId = "4ddff8bd-2e34-4096-89ab-5a85c911e308";
 const turnId = "first-turn";
+const orcaPreamble = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\r\n"
+  + "Your task ID is: task_example\r\n" + "Orca coordination instructions ".repeat(20)
+  + "\r\n\r\n=== TASK ===\r\n";
 
 function writeTranscript(filename, id) {
   const entries = [
@@ -29,7 +32,7 @@ function writeTranscript(filename, id) {
       { type: "input_text", text: "# AGENTS.md instructions\n\n<INSTRUCTIONS>工作区说明</INSTRUCTIONS>" },
       { type: "input_text", text: "<environment_context>自动注入的上下文</environment_context>" },
     ] } },
-    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: " <img src=x>\n" + "😀".repeat(200) }] } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: " " + orcaPreamble + "<img src=x>\n" + "😀".repeat(200) }] } },
     { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "处理中" }] } },
     { type: "token_usage_record", payload: { turn_id: turnId, turn_token_usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 } } },
     { type: "event_msg", payload: { type: "task_complete", last_agent_message: "答".repeat(221) } },
@@ -123,8 +126,11 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.equal(titled.sessions[0].title, "排查本地用量");
     const inWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("c:\\WORKSPACE"))).json();
     assert.deepEqual(inWorkspace.sessions.map((session) => session.sessionId), [sessionId]);
+    assert.equal(inWorkspace.project.quotaEstimate.primary.percent, null);
+    assert.equal(inWorkspace.project.windows.secondary, "unknown");
     const outsideWorkspace = await (await fetch(base + "/api/sessions?cwd=" + encodeURIComponent("C:/work"))).json();
     assert.deepEqual(outsideWorkspace.sessions, []);
+    assert.equal(outsideWorkspace.project.quotaEstimate.primary.percent, 0);
     const review = await (await fetch(base + "/api/session?id=" + reviewId)).json();
     assert.equal(review.sessionId, reviewId);
     const session = await (await fetch(base + "/api/session?id=" + sessionId)).json();
@@ -153,8 +159,9 @@ test("records a Stop with the backend closed, then serves its usage and an older
       { type: "turn_context", payload: { turn_id: "middle" } },
       { type: "event_msg", payload: { type: "task_complete", last_agent_message: "第二轮回复" } },
       { type: "event_msg", payload: { type: "task_started", turn_id: "active" } },
-      { type: "event_msg", payload: { type: "user_message", message: "继续检查" } },
+      { type: "event_msg", payload: { type: "user_message", message: orcaPreamble + "继续检查" } },
       { type: "turn_context", payload: { turn_id: "active" } },
+      { type: "event_msg", payload: { type: "user_message", message: orcaPreamble } },
       { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "处理中" }] } },
     ];
     fs.appendFileSync(transcript, "\n" + active.map((entry) => JSON.stringify(entry)).join("\n") + '\n{"partial":');
@@ -163,6 +170,12 @@ test("records a Stop with the backend closed, then serves its usage and an older
     assert.equal(updated.preview.firstQuestion, identity.preview.firstQuestion);
     assert.equal(updated.preview.latestAnswer, "第二轮回复");
     assert.deepEqual(updated.preview.last, { turnId: "active", question: "继续检查", answer: null, running: true });
+    const quotedPrompt = "You are working inside Orca, a multi-agent IDE. 请解释这条提示。";
+    fs.appendFileSync(transcript, "\n" + JSON.stringify({
+      type: "event_msg", payload: { type: "user_message", message: quotedPrompt },
+    }));
+    const quoted = await (await fetch(previewUrl)).json();
+    assert.equal(quoted.preview.last.question, quotedPrompt);
     store.setLimits(normalizeAccountLimits({
       limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 10080 }, secondary: null,
     }));

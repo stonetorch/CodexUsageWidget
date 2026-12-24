@@ -52,8 +52,8 @@ function extractAssistantText(item) {
 function extractUserText(item, { preview = false } = {}) {
   if (item?.type !== "response_item" || item.payload?.type !== "message" || item.payload.role !== "user") return null;
   return (Array.isArray(item.payload.content) ? item.payload.content : []).filter((part) => part?.type === "input_text" || part?.type === "text")
-    .map((part) => part.text || "")
-    .filter((text) => !preview || !isInjectedUserContext(text))
+    .map((part) => preview ? userPreviewText(part.text) : part.text || "")
+    .filter(Boolean)
     .join("\n").trim() || null;
 }
 
@@ -61,6 +61,19 @@ function isInjectedUserContext(text) {
   const value = text.trim();
   return /^<(environment_context|subagent_notification)>[\s\S]*<\/\1>$/u.test(value)
     || /^# AGENTS\.md(?: [^\r\n]*)?\s+<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>$/u.test(value);
+}
+
+const ORCA_WORKER_PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+
+function userPreviewText(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (isInjectedUserContext(text)) return null;
+  if (text.startsWith(ORCA_WORKER_PREAMBLE)) {
+    const task = /^=== TASK ===[ \t]*(?:\r?\n|$)/mu.exec(text);
+    if (task) return text.slice(task.index + task[0].length).trim() || null;
+  }
+  return text || null;
 }
 
 function entryTimestamp(entry) {
@@ -172,7 +185,7 @@ export async function readTranscriptPreview(filePath, sessionId) {
       }
       if (!turn) continue;
       const question = previewText(extractUserText(entry, { preview: true })
-        ?? (taskEvent(entry, "user_message") ? payload.message : null), 160);
+        ?? (taskEvent(entry, "user_message") ? userPreviewText(payload.message) : null), 160);
       if (question) {
         firstQuestion ??= question;
         turn.question = question;

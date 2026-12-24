@@ -76,11 +76,16 @@ test("shows quota bounds, history with an unknown window, and the active turn's 
 test("switches all session meters from the sidebar header and uses the mode returned by the backend", async () => {
   const host = mockHost({ requests: { "usage.read": (input: { quotaBarMode?: QuotaBarMode }) => ({
     ...example, quotaBarMode: input.quotaBarMode ?? "horizontal",
+    project: {
+      windows: { primary: "available", secondary: "available" },
+      quotaEstimate: { primary: { percent: 10 }, secondary: { percent: 15 } },
+    },
   }) } });
   const view = await mount(panel, { host });
   try {
     const progress = () => view.findAll({ type: "Progress" }).map(({ props }) => Number(Number(props.value).toFixed(10)));
     const horizontal = [
+      50, 75,
       13.75,
       2.545,
       100, 100, 100, 100, 100,
@@ -88,9 +93,14 @@ test("switches all session meters from the sidebar header and uses the mode retu
       17,
     ];
     assert.deepEqual(progress(), horizontal);
+    const tree = JSON.stringify(view.tree());
+    assert.ok(view.find({ type: "Badge", text: "3 个会话" }));
+    assert.ok(tree.indexOf('"Badge"') < tree.indexOf("示例工作区 5h ≈10%"));
+    assert.ok(view.find({ type: "Progress", label: "示例工作区 5h ≈10% · 第 1 段" }));
+    assert.ok(view.find({ type: "Progress", label: "示例工作区 1w ≈15% · 第 1 段" }));
     assert.ok(view.findAll({ type: "Box" }).every(({ props }) => props.width === "20%"));
     await view.press({ type: "IconButton", label: "切换到旧版进度条" });
-    assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [2.75, 0.5, 100, 3.4, 0]);
+    assert.deepEqual(view.findAll({ type: "Progress" }).map(({ props }) => props.value), [10, 15, 2.75, 0.5, 100, 3.4, 0]);
     assert.equal(view.find({ type: "Text", text: "×6" }), null);
     await view.press({ type: "IconButton", label: "切换到分段进度条" });
     assert.ok(view.find({ type: "Text", text: "×6" }));

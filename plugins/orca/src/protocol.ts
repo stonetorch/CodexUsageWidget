@@ -20,6 +20,7 @@ export type Usage = {
   approximate?: boolean;
 };
 export type Metrics = { usageSummary?: Usage | null; quotaEstimate?: Quota | null };
+export type QuotaMetrics = Metrics & { windows: Partial<Record<WindowName, WindowState>> };
 export type SessionRow = Metrics & {
   id: string;
   model: string | null;
@@ -35,7 +36,7 @@ export type SessionRow = Metrics & {
 };
 export type Snapshot =
   | { state: "no-workspace" | "unmapped-workspace" | "remote-workspace" | "offline" | "api-error" | "launcher-missing" | "startup-failed" }
-  | { state: "ready"; name: string; page: number; pages: number; total: number; rows: SessionRow[]; quotaBarMode?: QuotaBarMode };
+  | { state: "ready"; name: string; page: number; pages: number; total: number; rows: SessionRow[]; quotaBarMode?: QuotaBarMode; project?: QuotaMetrics };
 
 declare module "orca" {
   interface PluginRequests {

@@ -150,7 +150,7 @@ export function statusSummary(session) {
   const pair = (estimate) => ["primary", "secondary"].map((window) =>
     quotaText(estimate?.[window], session.quotaWindows?.[window], true)).join("/");
   const marker = excluded || partiallyExcluded ? "†" : "";
-  return `5h/1w  合计${marker} ${pair(conversation)}  ${turnLabel} ${pair(turn?.quotaEstimate)}`;
+  return ` 合计${marker} ${pair(conversation)}  ${turnLabel} ${pair(turn?.quotaEstimate)}`;
 }
 
 export function displayRows(session, expanded, columns) {
