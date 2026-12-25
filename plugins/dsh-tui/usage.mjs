@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 const ENDPOINT = "http://127.0.0.1:47839/api/session";
 const SERVERS_FILE = join(homedir(), ".dsh-tui", "inject", "servers.json");
+const MOUNTS_FILE = join(homedir(), ".dsh-tui", "session-mounts.json");
 const CODEX_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TOKENS = new Intl.NumberFormat("zh-CN");
 
@@ -12,16 +13,33 @@ export function sessionIdOf(snapshot) {
   return typeof id === "string" && CODEX_ID.test(id) ? id : null;
 }
 
-export async function discoverSessionId(read = readFile, pid = process.pid) {
+async function readJson(path, read) {
   try {
-    const records = JSON.parse(await read(SERVERS_FILE, "utf8"));
-    if (!Array.isArray(records)) return null;
-    const ids = new Set(records.filter((record) => record?.pid === pid).map(sessionIdOf));
-    ids.delete(null);
-    return ids.size === 1 ? ids.values().next().value : null;
+    return JSON.parse(await read(path, "utf8"));
   } catch {
     return null;
   }
+}
+
+export async function discoverCodexSession(read = readFile, pid = process.pid) {
+  const [records, mounts] = await Promise.all([
+    readJson(SERVERS_FILE, read),
+    readJson(MOUNTS_FILE, read),
+  ]);
+  if (mounts?.version !== 1 || !Array.isArray(mounts.owners)) return null;
+  const owner = mounts.owners.find((record) => record?.pid === pid);
+  if (!Array.isArray(owner?.sessionIds)) return null;
+
+  // The inject registry identifies the foreground thread. The mount ledger
+  // qualifies it by backend and may contain other mounted sessions.
+  const ids = new Set(Array.isArray(records)
+    ? records.filter((record) => record?.pid === pid).map(sessionIdOf)
+    : []);
+  ids.delete(null);
+  if (ids.size === 0 && owner.sessionIds.includes("codex:")) return { sessionId: null };
+  if (ids.size !== 1) return null;
+  const [sessionId] = ids;
+  return owner.sessionIds.includes(`codex:${sessionId}`) ? { sessionId } : null;
 }
 
 export async function requestUsage(sessionId, signal, fetchSession = fetch) {

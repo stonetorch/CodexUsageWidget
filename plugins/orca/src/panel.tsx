@@ -78,7 +78,8 @@ export function setup(ctx: PanelContext): () => void {
     set(starting, start);
     try {
       const result = await plugin.request("usage.read", {
-        page: nextPage, ...(start ? { start } : {}), ...(quotaBarMode ? { quotaBarMode } : {}),
+        page: nextPage, ...(read(ctx.visible) ? { autoStart: true } : {}),
+        ...(start ? { start } : {}), ...(quotaBarMode ? { quotaBarMode } : {}),
       });
       if (ctx.signal.aborted || request !== generation) return;
       if (quotaBarMode && result.state !== "ready") {

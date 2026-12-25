@@ -5,6 +5,13 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const HEALTH_URL = "http://127.0.0.1:47839/health";
 let startup;
+let activeChild;
+let lastLaunchAt = -Infinity;
+let automaticFailure;
+
+export function backendReachable() {
+  automaticFailure = undefined;
+}
 
 async function ready() {
   const response = await fetch(HEALTH_URL, {
@@ -15,8 +22,11 @@ async function ready() {
   return health?.running === true && health.dashboard === true;
 }
 
-async function launch() {
+async function launch({ automatic, signal }) {
   if (await ready()) return "ready";
+  if (signal?.aborted) return "failed";
+  if (automatic && automaticFailure) return automaticFailure;
+  if (activeChild || (automatic && Date.now() - lastLaunchAt < 60_000)) return "failed";
   if (process.platform !== "win32") return "missing";
   const directory = process.env.LOCALAPPDATA;
   const registered = directory
@@ -26,11 +36,17 @@ async function launch() {
   if (!isAbsolute(executable) || extname(executable).toLowerCase() !== ".exe"
       || !(await stat(executable).catch(() => null))?.isFile()) return "missing";
 
+  if (signal?.aborted) return "failed";
+  lastLaunchAt = Date.now();
   const child = spawn(executable, ["--headless"], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
   });
+  activeChild = child;
+  const release = () => { if (activeChild === child) activeChild = undefined; };
+  child.once("exit", release);
+  child.once("error", release);
   let failed = false;
   child.once("error", () => { failed = true; });
   child.unref();
@@ -45,7 +61,12 @@ async function launch() {
   return "failed";
 }
 
-export function startBackend() {
-  startup ??= launch().finally(() => { startup = undefined; });
+export function startBackend({ automatic = false, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve("failed");
+  startup ??= launch({ automatic, signal }).catch(() => "failed").then((status) => {
+    if (status === "ready") backendReachable();
+    else if (!signal?.aborted || activeChild) automaticFailure = status;
+    return status;
+  }).finally(() => { startup = undefined; });
   return startup;
 }

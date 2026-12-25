@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from "orca/worker";
 import { isQuotaBarMode, type Metrics, type QuotaBarMode, type SessionRow, type Snapshot } from "./protocol";
-import { startBackend } from "./backend-start.mjs";
+import { backendReachable, startBackend } from "./backend-start.mjs";
 
 const BACKEND = "http://127.0.0.1:47839";
 const PAGE_SIZE = 8;
@@ -70,7 +70,7 @@ function inWorkspace(cwd: unknown, root: string): boolean {
 }
 
 async function readUsage(
-  orca: OrcaWorkerApi, page: number, signal: AbortSignal, start: boolean, quotaBarMode?: QuotaBarMode,
+  orca: OrcaWorkerApi, page: number, signal: AbortSignal, start: boolean, autoStart: boolean, quotaBarMode?: QuotaBarMode,
 ): Promise<Snapshot> {
   const context = await orca.host.call("workspace.readContext");
   if (!context) return { state: "no-workspace" };
@@ -81,11 +81,17 @@ async function readUsage(
   if (!workspace?.path) return { state: "unmapped-workspace" };
   if (workspace.hostId !== "local" && workspace.hostId !== null) return { state: "remote-workspace" };
 
-  if (start) {
+  async function wake(automatic: boolean): Promise<Snapshot | undefined> {
     signal.throwIfAborted();
-    const status = await startBackend();
+    const status = await startBackend({ automatic, signal });
+    signal.throwIfAborted();
     if (status === "missing") return { state: "launcher-missing" };
     if (status === "failed") return { state: "startup-failed" };
+  }
+
+  if (start) {
+    const failure = await wake(false);
+    if (failure) return failure;
   }
 
   if (isQuotaBarMode(quotaBarMode)) {
@@ -99,10 +105,18 @@ async function readUsage(
     if (!response.ok) throw new ApiError("HTTP " + response.status);
   }
 
-  const [payload, agents] = await Promise.all([
-    get("/api/sessions", { cwd: workspace.path }, signal),
-    orca.host.call("agents.list", { workspaceId: workspace.id }).catch(() => ({ agents: [] })),
-  ]);
+  const list = () => get("/api/sessions", { cwd: workspace.path }, signal);
+  let payload;
+  try {
+    payload = await list();
+  } catch (error) {
+    if (!(error instanceof BackendUnavailable) || start || !autoStart || quotaBarMode) throw error;
+    const failure = await wake(true);
+    if (failure) return failure;
+    payload = await list();
+  }
+  backendReachable();
+  const agents = await orca.host.call("agents.list", { workspaceId: workspace.id }).catch(() => ({ agents: [] }));
   if (!Array.isArray(payload?.sessions)) throw new ApiError("Expected a sessions list");
 
   const links = new Map(agents.agents.filter((agent) => agent.agent === "codex" && agent.sessionId)
@@ -156,7 +170,7 @@ async function readUsage(
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle("usage.read", async (input, { signal }) => {
     try {
-      return await readUsage(orca, input?.page, signal, input?.start === true, input?.quotaBarMode);
+      return await readUsage(orca, input?.page, signal, input?.start === true, input?.autoStart === true, input?.quotaBarMode);
     } catch (error) {
       return { state: error instanceof BackendUnavailable ? "offline" : "api-error" };
     }

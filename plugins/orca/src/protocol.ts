@@ -40,6 +40,6 @@ export type Snapshot =
 
 declare module "orca" {
   interface PluginRequests {
-    "usage.read": { input: { page: number; start?: boolean; quotaBarMode?: QuotaBarMode }; output: Snapshot };
+    "usage.read": { input: { page: number; start?: boolean; autoStart?: boolean; quotaBarMode?: QuotaBarMode }; output: Snapshot };
   }
 }

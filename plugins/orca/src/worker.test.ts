@@ -104,3 +104,29 @@ test("skips backend contact for an unverified or remote workspace", async () => 
     globalThis.fetch = original;
   }
 });
+
+test("retries a visible panel read when the backend becomes healthy", async () => {
+  const original = globalThis.fetch;
+  const paths: string[] = [];
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    if (paths.length === 1) throw new TypeError("Connection refused");
+    if (path === "/health") return Response.json({ running: true, dashboard: true });
+    return Response.json({ sessions: [] });
+  };
+  const host = mockHost({ capabilities, results: {
+    "workspace.readContext": context,
+    "workspace.list": { workspaces: [workspace], truncated: false },
+    "agents.list": { agents: [] },
+  } });
+  const worker = await mountWorker(main, { host });
+  try {
+    const result = await worker.request("usage.read", { page: 0, autoStart: true });
+    assert.equal(result.state, "ready");
+    assert.deepEqual(paths, ["/api/sessions", "/health", "/api/sessions"]);
+  } finally {
+    globalThis.fetch = original;
+    await worker.deactivate();
+  }
+});

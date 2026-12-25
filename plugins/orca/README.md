@@ -8,12 +8,12 @@
 
 1. 在 Windows 上先直接运行一次新版 `dist/CodexUsageWidget.exe`，登记启动器位置。也可在 Orca 的启动环境中设置 `CODEX_USAGE_WIDGET_EXE` 为该 EXE 的绝对路径。
 2. 在 Orca 的 **Settings → Plugins** 启用插件，选择本地文件夹 `plugins/orca`。也可从项目根目录运行 `orca plugin dev load ./plugins/orca --json`，审阅 Orca 返回的授权并按提示使用其指纹。本插件需要 `trusted-worker`、`workspace:read` 和 `agent:read`。
-3. 聚焦一个本地工作区，在右侧活动栏打开 **Codex 用量**。面板打开时每 15 秒刷新，也可手动刷新。无应用界面接入且无前端请求约两分钟后，后端会退出。后端离线时，点击「启动用量后端」。面板会以 `--headless` 启动服务，连接成功后自动刷新。已有后端可直接复用。
+3. 聚焦一个本地工作区，在右侧活动栏打开 **Codex 用量**。面板打开时每 15 秒刷新，也可手动刷新。无应用界面接入且无前端请求约两分钟后，后端会退出。可见面板读取用量时会复用已有后端，离线时会尝试以 `--headless` 启动。启动失败后，轮询不会反复启动，可点击「启动用量后端」重试。
 
 ## 接口与证据
 
 - Orca 1.4.312 随应用分发的 `shared/plugins/contributions/plugin-contribution-points.js` 将 `contributes.panels` 定义为侧栏面板，列出的扩展点中没有聊天内嵌槽位。随附的 `orca-host.d.ts` 和 `orca.d.ts` 提供工作区焦点和代理状态，未提供聊天焦点或对应会话 ID。因此可在聊天旁同时打开右侧的 **Codex 用量** 面板，查看活跃和已关联的会话。 [Orca 插件 Manifest](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-manifest.md) · [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
-- Orca 1.4.312 的 `orca plugin create --template worker-panel` 和生成的 `orca/host`、`orca/worker` 类型提供 `contributes.panels`、组件 UI、`plugin.request` 和 `orca.panels.handle`。请求由 Orca 在其受信任 Node 进程中转交本插件 worker。worker 向固定的 `http://127.0.0.1:47839` 发 GET 请求，拒绝重定向，依赖后端保持回环监听。页面不用浏览器跨域请求，也无需 CORS 配置。只有点击启动按钮才会请求 worker 启动本机 EXE。 [Orca 插件编写指南](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md)
+- Orca 1.4.312 的 `orca plugin create --template worker-panel` 和生成的 `orca/host`、`orca/worker` 类型提供 `contributes.panels`、组件 UI、`plugin.request` 和 `orca.panels.handle`。请求由 Orca 在其受信任 Node 进程中转交本插件 worker。worker 向固定的 `http://127.0.0.1:47839` 发 GET 请求，拒绝重定向，依赖后端保持回环监听。页面不用浏览器跨域请求，也无需 CORS 配置。可见面板请求用量失败时，worker 可启动本机 EXE。 [Orca 插件编写指南](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md)
 - worker 通过 `workspace.readContext` 的 `workspaceId` 精确匹配 `workspace.list` 的工作区及路径。没有可确认的路径时显示状态。远程工作区不查询这台机器上的后端。
 - 列表使用 `GET /api/sessions?cwd=...`，详情使用 `GET /api/session?id=...&recover=1&preview=1`。运行中由后端报告的活跃轮次识别。仅当同一工作区的 `agents.list` 返回 Codex 代理且其 `sessionId` 与某会话完全相同，才显示 Orca 关联，并可在缺少对话提示词和后端标题时使用代理标题。公开 SDK 提供工作区的代理列表，未提供聚焦的 Codex 聊天 ID。没有匹配时仍显示会话列表。 [Orca 插件 Host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md)
 

@@ -19,6 +19,14 @@ internal static class Program
     {
         try
         {
+            // Both plugins use the default backend port. Keep desktop and custom-port launches independent.
+            var headless = args.Contains("--headless") && !args.Contains("--hook-client") && !args.Contains("--hook-port");
+            var created = false;
+            using var headlessInstance = headless
+                ? new Mutex(false, @"Local\CodexUsageOverlay.Headless." + Environment.UserName, out created)
+                : null;
+            if (headless && !created) return 0;
+
             var root = RuntimeRoot;
             Unpack(root);
             DiscardSupersededRuntimes(root);

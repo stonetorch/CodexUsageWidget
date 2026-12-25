@@ -1,5 +1,5 @@
-import { discoverSessionId, displayRows, requestUsage, sessionIdOf, setQuotaBarMode, statusSummary } from "./usage.mjs";
-import { startBackend } from "./backend-start.mjs";
+import { discoverCodexSession, displayRows, requestUsage, sessionIdOf, setQuotaBarMode, statusSummary } from "./usage.mjs";
+import { backendReachable, startBackend } from "./backend-start.mjs";
 
 export const name = "codex-usage-panel";
 export const inject = ["tuiPanels", "tuiStatus"];
@@ -17,17 +17,35 @@ function UsageStatus({ React, ui, openDetails }) {
     let sessionId = null;
     let timer;
     async function refresh() {
-      const current = await discoverSessionId();
+      const current = await discoverCodexSession();
       if (signal.aborted) return;
-      if (current !== sessionId) {
-        sessionId = current;
+      if ((current?.sessionId ?? null) !== sessionId || !current) {
+        sessionId = current?.sessionId ?? null;
         setResult(null);
       }
-      if (sessionId) {
-        const usage = await requestUsage(sessionId, signal);
-        const confirmed = await discoverSessionId();
+      if (current) {
+        let usage = sessionId ? await requestUsage(sessionId, signal) : null;
+        const confirmed = await discoverCodexSession();
         if (signal.aborted) return;
-        setResult(confirmed === sessionId ? usage : null);
+        if (!confirmed || confirmed.sessionId !== sessionId) {
+          setResult(null);
+        } else {
+          if (!usage || usage.offline) {
+            const status = await startBackend({ automatic: true, signal });
+            if (signal.aborted) return;
+            if (sessionId && status === "ready") {
+              const active = await discoverCodexSession();
+              if (signal.aborted) return;
+              if (active?.sessionId === sessionId) usage = await requestUsage(sessionId, signal);
+            }
+            const active = await discoverCodexSession();
+            if (!active || active.sessionId !== sessionId) usage = null;
+          } else {
+            backendReachable();
+          }
+          if (signal.aborted) return;
+          setResult(usage);
+        }
       }
       timer = setTimeout(refresh, REFRESH_MS);
     }
@@ -59,13 +77,13 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
 
   useEffect(() => () => startup.current?.abort(), []);
 
-  async function wakeBackend() {
+  async function wakeBackend(automatic = false) {
     if (startup.current) return;
     const controller = new AbortController();
     startup.current = controller;
     setStarting(true);
     setStartError(null);
-    const status = await startBackend().catch(() => "failed");
+    const status = await startBackend({ automatic, signal: controller.signal });
     if (controller.signal.aborted) return;
     startup.current = null;
     setStarting(false);
@@ -79,10 +97,19 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
     if (switching) return;
     const controller = new AbortController();
     void requestUsage(sessionId, controller.signal).then((value) => {
-      if (!controller.signal.aborted) setResult(value);
+      if (controller.signal.aborted) return;
+      if (value.session) {
+        backendReachable();
+        setStartError(null);
+      }
+      setResult(value);
     });
     return () => controller.abort();
   }, [sessionId, clock, refresh, switching]);
+
+  useEffect(() => {
+    if (result?.offline) void wakeBackend(true);
+  }, [result?.offline]);
 
   const session = result?.session;
   const mode = session?.quotaBarMode;
@@ -118,7 +145,7 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
   }, [host, hasDetails, canStart, mode, switching]);
 
   const rows = session ? displayRows(session, expanded, width)
-    : [(canStart && startError) || result?.message || "正在读取会话用量…"];
+    : [(canStart && (starting ? "正在启动…" : startError)) || result?.message || "正在读取会话用量…"];
   return h(ui.Box, { flexDirection: "column", width },
     mode && h(ui.Box, { justifyContent: "flex-end", flexShrink: 0 },
       h(ui.Box, { onClick: switchMode },
@@ -128,22 +155,40 @@ function SessionUsage({ React, ui, host, sessionId, width }) {
       h(ui.Text, { wrap: "wrap" }, line))),
     hasDetails && h(ui.Box, { onClick: toggleDetails },
       h(ui.Text, { color: "cyan" }, expanded ? "收起详情 [d]" : "展开详情 [d]")),
-    canStart && h(ui.Box, { onClick: wakeBackend },
+    canStart && h(ui.Box, { onClick: () => wakeBackend() },
       h(ui.Text, { color: "cyan" }, starting ? "正在启动…" : "启动用量后端 [s]")),
   );
 }
 
 function UsagePanel(props) {
   const { React, ui, host, visible } = props;
+  const [confirmedId, setConfirmedId] = React.useState(null);
+  const sessionId = visible ? sessionIdOf(host.snapshot()) : null;
+  React.useEffect(() => {
+    if (!sessionId) {
+      setConfirmedId(null);
+      return;
+    }
+    let disposed = false;
+    let timer;
+    async function refresh() {
+      const current = await discoverCodexSession();
+      if (disposed) return;
+      setConfirmedId(current?.sessionId === sessionId ? sessionId : null);
+      timer = setTimeout(refresh, REFRESH_MS);
+    }
+    void refresh();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [sessionId]);
   if (!visible) return null;
-  const sessionId = sessionIdOf(host.snapshot());
-  if (!sessionId) return React.createElement(ui.Text, null, "等待 Codex 会话");
+  if (!sessionId || confirmedId !== sessionId) return React.createElement(ui.Text, null, "等待 Codex 会话");
   return React.createElement(SessionUsage, { ...props, key: sessionId, sessionId });
 }
 
 export function apply(ctx) {
-  // The public panel snapshot carries a session ID but no backend discriminator.
-  if (process.env.DSH_TUI_BACKEND?.trim().toLowerCase() !== "codex") return;
   ctx.tuiPanels.register({ apiVersion: 1, id: "usage", title: "Codex 用量", component: UsagePanel });
   ctx.tuiStatus?.registerView?.({
     key: "codex-usage",
